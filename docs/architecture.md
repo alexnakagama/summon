@@ -1,6 +1,6 @@
 # Architecture
 
-> Status: **planned**. Only `src/main.rs` (cargo stub) exists. Update this file as modules land.
+> Status: Milestone 1 (text CLI) is built. The voice modules below are **planned**.
 
 ## Runtime shape
 
@@ -13,30 +13,36 @@ summon daemon (systemd --user service, model kept loaded)
 ```
 
 Milestone 1 skips the voice front-end: `summon open <app>` / `summon close <app>` call
-`command → matcher → launcher|closer` directly.
+`cli → matcher → launcher|closer` directly (`src/main.rs` only parses arguments and wires them up).
 
-## Planned modules
+## Modules
 
 | Module     | Responsibility |
 |------------|----------------|
-| `cli`      | Subcommands: `open`, `close`, `list`, `daemon`, `trigger` |
-| `index`    | Scan `.desktop` files (`/usr/share/applications`, `~/.local/share/applications`, `/var/lib/flatpak/exports/share/applications`, `~/.local/share/flatpak/exports/share/applications`); skip `NoDisplay`/`Hidden`; keep id, name, keywords, exec |
-| `matcher`  | Fuzzy-match spoken name against names, keywords, and aliases (nucleo); return best + confidence |
-| `command`  | Parse transcript into `Open(name)` / `Close(name)`; tolerate filler ("please", "the", "app") |
-| `launcher` | Run `kstart --application <desktop-id>` with a ~5 s timeout; ids only from `index` (ADR 0004) |
-| `closer`   | Load a KWin script via D-Bus that closes windows whose `desktopFileName` matches; fallback: SIGTERM to `app-<id>@*.service` units (ADR 0003) |
-| `audio`    | Capture mic via cpal at 16 kHz mono |
-| `vad`      | Detect speech start/end; stop recording after trailing silence; cap max length |
-| `stt`      | whisper-rs, English model (`base.en`/`small.en`), loaded once |
-| `ipc`      | Daemon ↔ `trigger` over a Unix socket |
-| `config`   | `~/.config/summon/config.toml`: aliases, model path, hotkey-independent settings |
-| `notify`   | Desktop notifications for result / errors |
+| `cli`      | What `open`, `close` and `list` do, with exit codes: 0 ok, 1 failed, 3 no match, 4 unclear |
+| `index`    | Scan `applications/` under `$XDG_DATA_HOME` and `$XDG_DATA_DIRS`; first id wins; skip `NoDisplay`/`Hidden`/non-applications; keep id, name, generic name, keywords, path |
+| `matcher`  | Exact alias, then exact name, then nucleo fuzzy match; acts only if the best is near-perfect and well ahead of the runner-up |
+| `launcher` | `Launcher` trait: `kstart --application <desktop-id>` with a 5 s timeout; ids only from `index` (ADR 0004) |
+| `closer`   | `WindowCloser` (one-shot KWin script, reports over D-Bus) and `UnitKiller` (SIGTERM to `app-<id>@*.service`) (ADR 0003) |
+| `config`   | `~/.config/summon/config.toml`: `[aliases]` |
+| `notify`   | `Notifier` trait: desktop notifications for results and errors |
+
+## Planned modules
+
+| Module    | Responsibility |
+|-----------|----------------|
+| `command` | Parse transcript into `Open(name)` / `Close(name)`; tolerate filler ("please", "the", "app") |
+| `audio`   | Capture mic via cpal at 16 kHz mono |
+| `vad`     | Detect speech start/end; stop recording after trailing silence; cap max length |
+| `stt`     | whisper-rs, English model (`base.en`/`small.en`), loaded once |
+| `ipc`     | `daemon` and `trigger` over a Unix socket |
 
 ## Key flows
 - **Open:** transcript → `Open("fire fox")` → matcher → `org.mozilla.firefox` → `kstart --application
   org.mozilla.firefox` → Plasma/KIO runs it as `app-org.mozilla.firefox@<uuid>.service` (outlives summon).
 - **Close:** transcript → `Close("firefox")` → matcher → desktop id `firefox` → KWin closes windows with
-  `desktopFileName == "firefox"`; if none found / KWin fails → SIGTERM to `app-firefox@*.service` units.
+  `desktopFileName == "firefox"`; if none found or KWin is unavailable → SIGTERM to `app-firefox@*.service` units. No SIGTERM
+  when KWin was reached but did not reply, so a "save changes?" prompt is never discarded.
 
 ## Verified platform facts (KDE Plasma/KWin 6.8.4)
 - `kstart --application <id>`: returns in ~150 ms, window gets focus even from a systemd service, app

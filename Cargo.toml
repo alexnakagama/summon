@@ -4,3 +4,13 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+anyhow = "1.0.105"
+clap = { version = "4", features = ["derive"] }
+freedesktop-desktop-entry = { version = "0.8", default-features = false }
+notify-rust = "4"
+nucleo-matcher = "0.3"
+serde = { version = "1.0.230", features = ["derive"] }
+thiserror = "2.0.21"
+toml = "1.2.3"
+wait-timeout = "0.2.1"
+zbus = "6"

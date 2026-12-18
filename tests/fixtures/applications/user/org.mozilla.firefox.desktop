@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Firefox (user)
+GenericName=Web Browser
+Keywords=internet;www;
+Name[de]=Feuerfuchs
+Exec=firefox

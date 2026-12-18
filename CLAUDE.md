@@ -11,7 +11,7 @@ and it happens. English only. Nothing leaves the machine.
 - Closing: KWin script over D-Bus (zbus); fallback SIGTERM to `app-<id>@*` systemd units
 - Feedback: notify-rust desktop notifications
 
-Status: scaffold only. See [docs/roadmap.md](docs/roadmap.md) for what is built vs planned.
+Status: text CLI (Milestone 1); no voice yet. See [docs/roadmap.md](docs/roadmap.md) for what is built vs planned.
 
 ## Commands
 - Build: `cargo build`

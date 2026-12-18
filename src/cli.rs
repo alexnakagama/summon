@@ -1,0 +1,220 @@
+//! What each subcommand does, independent of argument parsing.
+
+use std::collections::BTreeMap;
+
+use crate::closer::{CloseError, UnitKiller, WindowCloser};
+use crate::index::AppEntry;
+use crate::launcher::Launcher;
+use crate::matcher::{self, Match};
+
+/// Exit codes; 2 is left to clap for usage errors.
+pub const OK: u8 = 0;
+pub const FAILED: u8 = 1;
+pub const NO_MATCH: u8 = 3;
+pub const AMBIGUOUS: u8 = 4;
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Outcome {
+    pub code: u8,
+    pub message: String,
+}
+
+impl Outcome {
+    fn new(code: u8, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+        }
+    }
+}
+
+pub fn open(
+    query: &str,
+    apps: &[AppEntry],
+    aliases: &BTreeMap<String, String>,
+    launcher: &dyn Launcher,
+) -> Outcome {
+    let app = match resolve(query, apps, aliases) {
+        Ok(app) => app,
+        Err(outcome) => return outcome,
+    };
+    match launcher.launch(&app.id) {
+        Ok(()) => Outcome::new(OK, format!("Opening {}", app.name)),
+        Err(error) => Outcome::new(FAILED, format!("Cannot open {}: {error}", app.name)),
+    }
+}
+
+pub fn close(
+    query: &str,
+    apps: &[AppEntry],
+    aliases: &BTreeMap<String, String>,
+    windows: &dyn WindowCloser,
+    units: &dyn UnitKiller,
+) -> Outcome {
+    let app = match resolve(query, apps, aliases) {
+        Ok(app) => app,
+        Err(outcome) => return outcome,
+    };
+    let name = &app.name;
+    let unavailable = match windows.close_windows(&app.id) {
+        Ok(0) => None,
+        Ok(count) => {
+            let plural = if count == 1 { "" } else { "s" };
+            return Outcome::new(OK, format!("Closing {name} ({count} window{plural})"));
+        }
+        Err(error @ CloseError::Unavailable(_)) => Some(error),
+        // KWin may have acted already, and SIGTERM could discard a "save changes?" prompt.
+        Err(error) => return Outcome::new(FAILED, format!("Cannot close {name}: {error}")),
+    };
+    match (units.terminate_units(&app.id), unavailable) {
+        (Ok(0), None) => Outcome::new(FAILED, format!("{name} is not running")),
+        (Ok(0), Some(error)) => Outcome::new(FAILED, format!("Cannot close {name}: {error}")),
+        (Ok(_), _) => Outcome::new(OK, format!("Asked {name} to quit")),
+        (Err(error), _) => Outcome::new(FAILED, format!("Cannot close {name}: {error}")),
+    }
+}
+
+/// One `id<TAB>name` line per app, sorted by name.
+pub fn list(apps: &[AppEntry]) -> String {
+    let mut apps: Vec<_> = apps.iter().collect();
+    apps.sort_by_key(|app| (app.name.to_lowercase(), &app.id));
+    apps.iter()
+        .map(|app| format!("{}\t{}\n", app.id, app.name))
+        .collect()
+}
+
+/// The single app meant by `query`, or the outcome explaining why nothing is done.
+fn resolve<'a>(
+    query: &str,
+    apps: &'a [AppEntry],
+    aliases: &BTreeMap<String, String>,
+) -> Result<&'a AppEntry, Outcome> {
+    let find = |id: &str| apps.iter().find(|app| app.id == id);
+    let no_match = || Outcome::new(NO_MATCH, format!("No app matches \"{query}\""));
+    match matcher::best(query, apps, aliases) {
+        Match::Confident(id) => find(&id).ok_or_else(no_match),
+        Match::Ambiguous(ids) => {
+            let candidates: Vec<_> = ids
+                .iter()
+                .filter_map(|id| find(id))
+                .map(|app| format!("{} ({})", app.name, app.id))
+                .collect();
+            Err(Outcome::new(
+                AMBIGUOUS,
+                format!(
+                    "Not sure what \"{query}\" means. Closest: {}",
+                    candidates.join(", ")
+                ),
+            ))
+        }
+        Match::None => Err(no_match()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::{Cell, RefCell};
+    use std::time::Duration;
+
+    use super::*;
+    use crate::launcher::LaunchError;
+
+    fn apps() -> Vec<AppEntry> {
+        [
+            ("org.kde.kcalc", "KCalc"),
+            ("a.fire", "Firewall"),
+            ("b.fire", "Firefox"),
+        ]
+        .map(|(id, name)| AppEntry {
+            id: id.into(),
+            name: name.into(),
+            generic_name: None,
+            keywords: Vec::new(),
+            path: format!("{id}.desktop").into(),
+        })
+        .into()
+    }
+
+    #[derive(Default)]
+    struct FakeLauncher(RefCell<Vec<String>>);
+
+    impl Launcher for FakeLauncher {
+        fn launch(&self, id: &str) -> Result<(), LaunchError> {
+            self.0.borrow_mut().push(id.to_owned());
+            Ok(())
+        }
+    }
+
+    struct FakeWindows(Cell<Option<Result<u32, CloseError>>>);
+
+    impl WindowCloser for FakeWindows {
+        fn close_windows(&self, _: &str) -> Result<u32, CloseError> {
+            self.0.take().expect("called once")
+        }
+    }
+
+    struct FakeUnits {
+        running: u32,
+        calls: Cell<u32>,
+    }
+
+    impl UnitKiller for FakeUnits {
+        fn terminate_units(&self, _: &str) -> Result<u32, CloseError> {
+            self.calls.set(self.calls.get() + 1);
+            Ok(self.running)
+        }
+    }
+
+    /// Returns the exit code and how often the SIGTERM fallback ran.
+    fn close_with(windows: Result<u32, CloseError>, running: u32) -> (u8, u32) {
+        let units = FakeUnits {
+            running,
+            calls: Cell::new(0),
+        };
+        let windows = FakeWindows(Cell::new(Some(windows)));
+        let outcome = close("kcalc", &apps(), &BTreeMap::new(), &windows, &units);
+        (outcome.code, units.calls.get())
+    }
+
+    fn unavailable() -> CloseError {
+        CloseError::Unavailable("gone".into())
+    }
+
+    #[test]
+    fn opens_the_matched_app() {
+        let launcher = FakeLauncher::default();
+        let outcome = open("kcalc", &apps(), &BTreeMap::new(), &launcher);
+        assert_eq!(outcome, Outcome::new(OK, "Opening KCalc"));
+        assert_eq!(*launcher.0.borrow(), ["org.kde.kcalc"]);
+    }
+
+    #[test]
+    fn unclear_names_do_nothing() {
+        let launcher = FakeLauncher::default();
+        let outcome = open("fire", &apps(), &BTreeMap::new(), &launcher);
+        assert_eq!(outcome.code, AMBIGUOUS);
+        assert!(outcome.message.contains("Firefox (b.fire)"));
+        let outcome = open("zzz", &apps(), &BTreeMap::new(), &launcher);
+        assert_eq!(outcome.code, NO_MATCH);
+        assert!(launcher.0.borrow().is_empty());
+    }
+
+    #[test]
+    fn sigterm_only_without_windows_or_kwin() {
+        assert_eq!(close_with(Ok(1), 1), (OK, 0));
+        assert_eq!(close_with(Ok(0), 1), (OK, 1));
+        assert_eq!(close_with(Ok(0), 0), (FAILED, 1));
+        assert_eq!(close_with(Err(unavailable()), 1), (OK, 1));
+        assert_eq!(close_with(Err(unavailable()), 0), (FAILED, 1));
+        let silent = CloseError::NoReply(Duration::from_secs(2));
+        assert_eq!(close_with(Err(silent), 1), (FAILED, 0));
+    }
+
+    #[test]
+    fn list_is_sorted_by_name() {
+        assert_eq!(
+            list(&apps()),
+            "b.fire\tFirefox\na.fire\tFirewall\norg.kde.kcalc\tKCalc\n"
+        );
+    }
+}

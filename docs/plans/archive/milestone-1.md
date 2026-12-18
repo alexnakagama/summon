@@ -1,3 +1,5 @@
+Status: done 2026-12-18
+
 # Milestone 1: text CLI
 **Goal:** `summon open|close|list <app>` without voice.   **ADR:** docs/decisions/0003, 0004
 ## Decisions
