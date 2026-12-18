@@ -4,6 +4,7 @@ use std::process::ExitCode;
 
 use anyhow::Context;
 use clap::{Parser, Subcommand};
+use summon::audio::MicSource;
 use summon::closer::kwin::KwinCloser;
 use summon::closer::units::SystemdKiller;
 use summon::config::{self, Config};
@@ -11,7 +12,8 @@ use summon::index::AppEntry;
 use summon::launcher::KstartLauncher;
 use summon::notify::{DesktopNotifier, Notifier};
 use summon::stt::{self, WhisperTranscriber};
-use summon::{cli, index};
+use summon::vad::VadConfig;
+use summon::{audio, cli, index};
 
 /// Offline launcher for KDE Plasma.
 #[derive(Parser)]
@@ -47,6 +49,18 @@ enum Command {
         /// Only print what was heard
         #[arg(long)]
         dry_run: bool,
+    },
+    /// Run the command spoken into the default microphone
+    Listen {
+        /// Whisper model file
+        #[arg(long)]
+        model: Option<PathBuf>,
+        /// Only print what was heard
+        #[arg(long)]
+        dry_run: bool,
+        /// Also write the recording to a WAV file
+        #[arg(long)]
+        save: Option<PathBuf>,
     },
     /// List the apps summon knows about
     List,
@@ -92,14 +106,39 @@ fn run(command: Command) -> anyhow::Result<u8> {
             dry_run,
         } => {
             let config = load_config()?;
-            let model = model
-                .or_else(|| config.model.clone())
-                .or_else(config::default_model_path)
-                .context("no home directory")?;
+            let model = resolve_model(model, &config)?;
             // A bad recording fails before the slow model load.
             let samples = stt::read_wav(&wav)?;
             let transcriber = WhisperTranscriber::load(&model)?;
             match cli::hear(&samples, &transcriber) {
+                Ok(text) => {
+                    writeln!(io::stdout(), "{text}")?;
+                    if dry_run {
+                        return Ok(cli::OK);
+                    }
+                    say(&text, &apps, &config)
+                }
+                Err(outcome) => outcome,
+            }
+        }
+        Command::Listen {
+            model,
+            dry_run,
+            save,
+        } => {
+            let config = load_config()?;
+            // Loaded before the mic opens, so nobody talks during the model load.
+            let transcriber = WhisperTranscriber::load(&resolve_model(model, &config)?)?;
+            let mut mic = MicSource::open_default()?;
+            eprintln!("Listening…");
+            let (samples, end) = audio::record(&mut mic, VadConfig::default())?;
+            drop(mic);
+            // Saved first, so a failed transcription still leaves the sample.
+            if let Some(path) = save {
+                stt::write_wav(&path, &samples)?;
+            }
+            match cli::utterance(samples, end).and_then(|samples| cli::hear(&samples, &transcriber))
+            {
                 Ok(text) => {
                     writeln!(io::stdout(), "{text}")?;
                     if dry_run {
@@ -124,6 +163,12 @@ fn say(transcript: &str, apps: &[AppEntry], config: &Config) -> cli::Outcome {
         &KwinCloser,
         &SystemdKiller,
     )
+}
+
+fn resolve_model(arg: Option<PathBuf>, config: &Config) -> anyhow::Result<PathBuf> {
+    arg.or_else(|| config.model.clone())
+        .or_else(config::default_model_path)
+        .context("no home directory")
 }
 
 fn load_config() -> anyhow::Result<Config> {

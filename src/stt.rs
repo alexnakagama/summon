@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use hound::{SampleFormat, WavReader};
+use hound::{SampleFormat, WavReader, WavSpec, WavWriter};
 use whisper_rs::{
     FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters, WhisperError,
 };
@@ -17,6 +17,8 @@ const MIN_SAMPLES: usize = SAMPLE_RATE as usize * 11 / 10;
 pub enum SttError {
     #[error("cannot read {path}: {source}")]
     Read { path: PathBuf, source: hound::Error },
+    #[error("cannot write {path}: {source}")]
+    Write { path: PathBuf, source: hound::Error },
     #[error("unsupported audio in {path}: {reason}")]
     Format { path: PathBuf, reason: String },
     #[error("cannot load model {path}: {reason}")]
@@ -116,11 +118,31 @@ pub fn read_wav(path: &Path) -> Result<Vec<f32>, SttError> {
         .collect())
 }
 
+/// Writes mono samples at [`SAMPLE_RATE`] as a 16-bit WAV; values outside [-1, 1] are clamped.
+pub fn write_wav(path: &Path, samples: &[f32]) -> Result<(), SttError> {
+    let write = |source| SttError::Write {
+        path: path.to_owned(),
+        source,
+    };
+    let spec = WavSpec {
+        channels: 1,
+        sample_rate: SAMPLE_RATE,
+        bits_per_sample: 16,
+        sample_format: SampleFormat::Int,
+    };
+
+    let mut writer = WavWriter::create(path, spec).map_err(write)?;
+    for &sample in samples {
+        // The cast saturates, so +1.0 becomes i16::MAX.
+        let value = (sample.clamp(-1.0, 1.0) * 32_768.0) as i16;
+        writer.write_sample(value).map_err(write)?;
+    }
+    writer.finalize().map_err(write)
+}
+
 #[cfg(test)]
 mod tests {
     use std::{env, fs, process};
-
-    use hound::{WavSpec, WavWriter};
 
     use super::*;
 
@@ -173,6 +195,25 @@ mod tests {
         let error = round_trip("rate", spec, &[0i16]).unwrap_err();
         assert!(matches!(error, SttError::Format { .. }));
         assert!(error.to_string().contains("record at 16 kHz mono"));
+    }
+
+    #[test]
+    fn written_wav_reads_back() {
+        let path = env::temp_dir().join(format!("summon-{}-written.wav", process::id()));
+        let samples = [-2.0, -1.0, -0.25, 0.0, 0.3, 1.0, 2.0];
+        write_wav(&path, &samples).unwrap();
+        let read = read_wav(&path).unwrap();
+        fs::remove_file(path).unwrap();
+        assert_eq!(read.len(), samples.len());
+        for (read, written) in read.iter().zip(samples) {
+            assert!((read - written.clamp(-1.0, 1.0)).abs() <= 1.0 / 32_768.0);
+        }
+    }
+
+    #[test]
+    fn unwritable_wav_is_a_write_error() {
+        let error = write_wav(Path::new("/nonexistent/out.wav"), &[]).unwrap_err();
+        assert!(matches!(error, SttError::Write { .. }));
     }
 
     #[test]

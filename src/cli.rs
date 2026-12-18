@@ -8,6 +8,7 @@ use crate::index::AppEntry;
 use crate::launcher::Launcher;
 use crate::matcher::{self, Match};
 use crate::stt::Transcriber;
+use crate::vad::End;
 
 /// Exit codes; 2 is left to clap for usage errors.
 pub const OK: u8 = 0;
@@ -95,6 +96,14 @@ pub fn say(
     match command.verb {
         Verb::Open => open(&command.app, apps, aliases, launcher),
         Verb::Close => close(&command.app, apps, aliases, windows, units),
+    }
+}
+
+/// The samples worth transcribing, or the outcome when the recording holds no speech.
+pub fn utterance(samples: Vec<f32>, end: End) -> Result<Vec<f32>, Outcome> {
+    match end {
+        End::NoSpeech => Err(Outcome::new(UNRECOGNIZED, "Didn't hear anything")),
+        End::Silence | End::MaxLength => Ok(samples),
     }
 }
 
@@ -307,6 +316,19 @@ mod tests {
         let (outcome, launched) = say_with("hello there", &windows);
         assert_eq!(outcome.code, UNRECOGNIZED);
         assert!(launched.is_empty());
+    }
+
+    #[test]
+    fn utterance_keeps_recorded_speech() {
+        for end in [End::Silence, End::MaxLength] {
+            assert_eq!(utterance(vec![0.5], end).unwrap(), [0.5]);
+        }
+    }
+
+    #[test]
+    fn utterance_reports_no_speech() {
+        let outcome = utterance(vec![0.0], End::NoSpeech).unwrap_err();
+        assert_eq!(outcome, Outcome::new(UNRECOGNIZED, "Didn't hear anything"));
     }
 
     struct FakeTranscriber(Result<&'static str, &'static str>);

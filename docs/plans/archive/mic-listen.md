@@ -1,3 +1,5 @@
+Status: done 2026-12-18 (mic check deferred: never run with a real microphone, see ADR 0008)
+
 # summon listen: mic capture + VAD endpointing
 **Goal:** `summon listen [--dry-run] [--save out.wav] [--model PATH]` records from the default mic until trailing silence, transcribes, and runs the transcript like `transcribe` does. Stepping stone to the daemon (ADR 0002), and the tool for ADR 0007's accuracy check.
 **ADR:** docs/decisions/0002-daemon-with-trigger.md, docs/decisions/0007-wav-transcription.md (new: 0008)

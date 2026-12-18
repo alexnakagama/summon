@@ -9,7 +9,8 @@
 - [x] Notifications
 
 ## Milestone 2: voice daemon
-- [ ] cpal capture + VAD endpointing (press once, stops on silence, max length cap)
+- [x] cpal capture + VAD endpointing: `summon listen` (ADR 0008)
+- [ ] Check `summon listen` with a real microphone and tune the VAD thresholds (ADR 0008)
 - [x] whisper-rs with English model: `summon transcribe <file.wav>` (ADR 0007)
 - [ ] Load the model once in the daemon
 - [ ] Measure accuracy with a real voice; choose `base.en` or `small.en` (ADR 0007)
