@@ -12,7 +12,7 @@
 - User-facing failures ("no app matches 'xyz'") go to a notification and stderr, not a panic.
 
 ## Testing
-- Pure logic (command parsing, `.desktop` parsing, Exec field-code stripping, matching) gets unit tests.
+- Pure logic (command parsing, `.desktop` parsing, matching, building `kstart`/unit-name arguments) gets unit tests.
 - Side effects (spawning, D-Bus/KWin, audio, notifications) sit behind traits; tests use fakes.
 - `.desktop` parsing tests use fixture files under `tests/fixtures/`, not the real system dirs.
 

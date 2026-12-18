@@ -23,8 +23,8 @@ Milestone 1 skips the voice front-end: `summon open <app>` / `summon close <app>
 | `index`    | Scan `.desktop` files (`/usr/share/applications`, `~/.local/share/applications`, `/var/lib/flatpak/exports/share/applications`, `~/.local/share/flatpak/exports/share/applications`); skip `NoDisplay`/`Hidden`; keep id, name, keywords, exec |
 | `matcher`  | Fuzzy-match spoken name against names, keywords, and aliases (nucleo); return best + confidence |
 | `command`  | Parse transcript into `Open(name)` / `Close(name)`; tolerate filler ("please", "the", "app") |
-| `launcher` | Launch detached (new session, no inherited stdio); strip `%u %F …` field codes from `Exec` |
-| `closer`   | Load a KWin script via D-Bus that closes windows whose `desktopFileName` matches; SIGTERM fallback |
+| `launcher` | Run `kstart --application <desktop-id>` with a ~5 s timeout; ids only from `index` (ADR 0004) |
+| `closer`   | Load a KWin script via D-Bus that closes windows whose `desktopFileName` matches; fallback: SIGTERM to `app-<id>@*.service` units (ADR 0003) |
 | `audio`    | Capture mic via cpal at 16 kHz mono |
 | `vad`      | Detect speech start/end; stop recording after trailing silence; cap max length |
 | `stt`      | whisper-rs, English model (`base.en`/`small.en`), loaded once |
@@ -33,8 +33,12 @@ Milestone 1 skips the voice front-end: `summon open <app>` / `summon close <app>
 | `notify`   | Desktop notifications for result / errors |
 
 ## Key flows
-- **Open:** transcript → `Open("fire fox")` → matcher → `firefox.desktop` → launcher.
+- **Open:** transcript → `Open("fire fox")` → matcher → `org.mozilla.firefox` → `kstart --application
+  org.mozilla.firefox` → Plasma/KIO runs it as `app-org.mozilla.firefox@<uuid>.service` (outlives summon).
 - **Close:** transcript → `Close("firefox")` → matcher → desktop id `firefox` → KWin closes windows with
-  `desktopFileName == "firefox"`; if none found / KWin fails → SIGTERM matching process.
+  `desktopFileName == "firefox"`; if none found / KWin fails → SIGTERM to `app-firefox@*.service` units.
 
-TODO(verify): exact KWin D-Bus interface/method names for loading and running scripts on the installed Plasma version.
+## Verified platform facts (KDE Plasma/KWin 6.8.4)
+- `kstart --application <id>`: returns in ~150 ms, window gets focus even from a systemd service, app
+  runs in its own unit. **Hangs forever on an unknown id**, so always use a timeout.
+- KWin scripting D-Bus API and logging quirks: see ADR 0003.

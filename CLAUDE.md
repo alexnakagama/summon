@@ -7,7 +7,8 @@ and it happens. English only. Nothing leaves the machine.
 - Rust (edition 2024), single binary `summon`
 - Speech: whisper-rs (local model) + VAD; audio via cpal
 - Apps: freedesktop `.desktop` files, fuzzy-matched with nucleo
-- Closing: KWin script over D-Bus (zbus); SIGTERM fallback
+- Opening: `kstart --application <id>` (ADR 0004)
+- Closing: KWin script over D-Bus (zbus); fallback SIGTERM to `app-<id>@*` systemd units
 - Feedback: notify-rust desktop notifications
 
 Status: scaffold only. See [docs/roadmap.md](docs/roadmap.md) for what is built vs planned.
@@ -25,6 +26,7 @@ Status: scaffold only. See [docs/roadmap.md](docs/roadmap.md) for what is built 
 - Never commit model files (`models/*.bin`).
 - Closing must be graceful first (KWin close = user clicking X); only SIGTERM as fallback, never SIGKILL.
 - Ambiguous or low-confidence close matches must not act silently.
+- Only pass `kstart` ids from summon's own `.desktop` index, always with a timeout (it hangs on unknown ids).
 - Keep KWin/D-Bus, audio and process spawning behind traits so core logic is unit-testable.
 
 ## Workflow

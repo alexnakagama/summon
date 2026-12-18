@@ -3,8 +3,8 @@
 ## Milestone 1: text CLI (no voice)
 - [ ] `.desktop` index (system, user, Flatpak)
 - [ ] Fuzzy matcher + aliases from config
-- [ ] `summon open <app>`: detached launch
-- [ ] `summon close <app>`: KWin script via D-Bus, SIGTERM fallback
+- [ ] `summon open <app>`: `kstart --application` with timeout (ADR 0004)
+- [ ] `summon close <app>`: KWin script via D-Bus; fallback SIGTERM to `app-<id>@*` units
 - [ ] `summon list`: show indexed apps (debugging)
 - [ ] Notifications
 
