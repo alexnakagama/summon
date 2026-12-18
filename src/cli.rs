@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use crate::chooser::Chooser;
 use crate::closer::{CloseError, UnitKiller, WindowCloser};
 use crate::command::{self, Verb};
 use crate::index::AppEntry;
@@ -40,10 +41,13 @@ pub fn open(
     aliases: &BTreeMap<String, String>,
     launcher: &dyn Launcher,
 ) -> Outcome {
-    let app = match resolve(query, apps, aliases) {
-        Ok(app) => app,
-        Err(outcome) => return outcome,
-    };
+    match resolve(query, apps, aliases) {
+        Ok(app) => open_app(app, launcher),
+        Err(unresolved) => unresolved.outcome,
+    }
+}
+
+fn open_app(app: &AppEntry, launcher: &dyn Launcher) -> Outcome {
     match launcher.launch(&app.id) {
         Ok(()) => Outcome::new(OK, format!("Opening {}", app.name)),
         Err(error) => Outcome::new(FAILED, format!("Cannot open {}: {error}", app.name)),
@@ -57,10 +61,13 @@ pub fn close(
     windows: &dyn WindowCloser,
     units: &dyn UnitKiller,
 ) -> Outcome {
-    let app = match resolve(query, apps, aliases) {
-        Ok(app) => app,
-        Err(outcome) => return outcome,
-    };
+    match resolve(query, apps, aliases) {
+        Ok(app) => close_app(app, windows, units),
+        Err(unresolved) => unresolved.outcome,
+    }
+}
+
+fn close_app(app: &AppEntry, windows: &dyn WindowCloser, units: &dyn UnitKiller) -> Outcome {
     let name = &app.name;
     let unavailable = match windows.close_windows(&app.id) {
         Ok(0) => None,
@@ -81,6 +88,7 @@ pub fn close(
 }
 
 /// Parses a speech transcript and runs the command in it, if there is one.
+/// When the app name is ambiguous, `chooser` is asked which one was meant.
 pub fn say(
     transcript: &str,
     apps: &[AppEntry],
@@ -88,6 +96,7 @@ pub fn say(
     launcher: &dyn Launcher,
     windows: &dyn WindowCloser,
     units: &dyn UnitKiller,
+    chooser: &dyn Chooser,
 ) -> Outcome {
     let Some(command) = command::parse(transcript) else {
         return Outcome::new(
@@ -95,9 +104,30 @@ pub fn say(
             format!("Didn't catch a command in \"{transcript}\""),
         );
     };
+    let app = match resolve(&command.app, apps, aliases) {
+        Ok(app) => app,
+        Err(Unresolved {
+            outcome,
+            candidates,
+        }) => {
+            if candidates.is_empty() {
+                return outcome;
+            }
+            let verb = match command.verb {
+                Verb::Open => "Open",
+                Verb::Close => "Close",
+            };
+            let question = format!("{verb} which app for \"{}\"?", command.app);
+            let picked = chooser.choose(&question, &candidates);
+            match picked.and_then(|index| candidates.get(index)) {
+                Some(app) => app,
+                None => return outcome,
+            }
+        }
+    };
     match command.verb {
-        Verb::Open => open(&command.app, apps, aliases, launcher),
-        Verb::Close => close(&command.app, apps, aliases, windows, units),
+        Verb::Open => open_app(app, launcher),
+        Verb::Close => close_app(app, windows, units),
     }
 }
 
@@ -150,29 +180,42 @@ pub fn list(apps: &[AppEntry]) -> String {
         .collect()
 }
 
+/// Why a query did not name a single app.
+struct Unresolved<'a> {
+    outcome: Outcome,
+    /// The apps the query could mean; empty unless it was ambiguous.
+    candidates: Vec<&'a AppEntry>,
+}
+
 /// The single app meant by `query`, or the outcome explaining why nothing is done.
 fn resolve<'a>(
     query: &str,
     apps: &'a [AppEntry],
     aliases: &BTreeMap<String, String>,
-) -> Result<&'a AppEntry, Outcome> {
+) -> Result<&'a AppEntry, Unresolved<'a>> {
     let find = |id: &str| apps.iter().find(|app| app.id == id);
-    let no_match = || Outcome::new(NO_MATCH, format!("No app matches \"{query}\""));
+    let no_match = || Unresolved {
+        outcome: Outcome::new(NO_MATCH, format!("No app matches \"{query}\"")),
+        candidates: Vec::new(),
+    };
     match matcher::best(query, apps, aliases) {
         Match::Confident(id) => find(&id).ok_or_else(no_match),
         Match::Ambiguous(ids) => {
-            let candidates: Vec<_> = ids
+            let candidates: Vec<_> = ids.iter().filter_map(|id| find(id)).collect();
+            let closest: Vec<_> = candidates
                 .iter()
-                .filter_map(|id| find(id))
                 .map(|app| format!("{} ({})", app.name, app.id))
                 .collect();
-            Err(Outcome::new(
-                AMBIGUOUS,
-                format!(
-                    "Not sure what \"{query}\" means. Closest: {}",
-                    candidates.join(", ")
+            Err(Unresolved {
+                outcome: Outcome::new(
+                    AMBIGUOUS,
+                    format!(
+                        "Not sure what \"{query}\" means. Closest: {}",
+                        closest.join(", ")
+                    ),
                 ),
-            ))
+                candidates,
+            })
         }
         Match::None => Err(no_match()),
     }
@@ -291,8 +334,111 @@ mod tests {
             &launcher,
             windows,
             &units,
+            &FakeChooser::default(),
         );
         (outcome, launcher.0.into_inner())
+    }
+
+    /// Picks the option with the id `pick`, and records the questions.
+    #[derive(Default)]
+    struct FakeChooser {
+        pick: Option<&'static str>,
+        questions: RefCell<Vec<String>>,
+    }
+
+    impl Chooser for FakeChooser {
+        fn choose(&self, question: &str, options: &[&AppEntry]) -> Option<usize> {
+            self.questions.borrow_mut().push(question.to_owned());
+            options.iter().position(|app| Some(&*app.id) == self.pick)
+        }
+    }
+
+    /// What `say` did: the outcome, the launched ids, the ids whose windows were
+    /// closed and the questions asked.
+    struct Said {
+        outcome: Outcome,
+        launched: Vec<String>,
+        closed: Vec<String>,
+        questions: Vec<String>,
+    }
+
+    #[derive(Default)]
+    struct RecordingWindows(RefCell<Vec<String>>);
+
+    impl WindowCloser for RecordingWindows {
+        fn close_windows(&self, id: &str) -> Result<u32, CloseError> {
+            self.0.borrow_mut().push(id.to_owned());
+            Ok(1)
+        }
+    }
+
+    fn say_choosing(transcript: &str, pick: Option<&'static str>) -> Said {
+        let launcher = FakeLauncher::default();
+        let windows = RecordingWindows::default();
+        let units = FakeUnits {
+            running: 0,
+            calls: Cell::new(0),
+        };
+        let chooser = FakeChooser {
+            pick,
+            ..FakeChooser::default()
+        };
+        let outcome = say(
+            transcript,
+            &apps(),
+            &BTreeMap::new(),
+            &launcher,
+            &windows,
+            &units,
+            &chooser,
+        );
+        assert_eq!(units.calls.get(), 0);
+        Said {
+            outcome,
+            launched: launcher.0.into_inner(),
+            closed: windows.0.into_inner(),
+            questions: chooser.questions.into_inner(),
+        }
+    }
+
+    #[test]
+    fn say_opens_the_picked_app() {
+        let said = say_choosing("open fire", Some("b.fire"));
+        assert_eq!(said.outcome, Outcome::new(OK, "Opening Firefox"));
+        assert_eq!(said.launched, ["b.fire"]);
+        assert!(said.closed.is_empty());
+        assert_eq!(said.questions, ["Open which app for \"fire\"?"]);
+    }
+
+    #[test]
+    fn say_closes_the_picked_app() {
+        let said = say_choosing("close fire", Some("a.fire"));
+        assert_eq!(
+            said.outcome,
+            Outcome::new(OK, "Closing Firewall (1 window)")
+        );
+        assert_eq!(said.closed, ["a.fire"]);
+        assert!(said.launched.is_empty());
+        assert_eq!(said.questions, ["Close which app for \"fire\"?"]);
+    }
+
+    #[test]
+    fn say_does_nothing_without_a_pick() {
+        for transcript in ["open fire", "close fire"] {
+            let said = say_choosing(transcript, None);
+            assert_eq!(said.outcome.code, AMBIGUOUS);
+            assert!(said.outcome.message.contains("Firefox (b.fire)"));
+            assert!(said.launched.is_empty());
+            assert!(said.closed.is_empty());
+        }
+    }
+
+    #[test]
+    fn say_asks_only_when_ambiguous() {
+        for transcript in ["open kcalc", "open zzz", "close zzz", "hello there"] {
+            let said = say_choosing(transcript, Some("b.fire"));
+            assert!(said.questions.is_empty(), "{transcript:?}");
+        }
     }
 
     #[test]

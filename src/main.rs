@@ -8,6 +8,7 @@ use anyhow::Context;
 use clap::{Parser, Subcommand};
 use notify_rust::{Hint, Notification, Timeout};
 use summon::audio::MicSource;
+use summon::chooser::NotificationChooser;
 use summon::closer::kwin::KwinCloser;
 use summon::closer::units::SystemdKiller;
 use summon::config::{self, Config};
@@ -251,6 +252,7 @@ fn say(transcript: &str, apps: &[AppEntry], config: &Config) -> cli::Outcome {
         &KstartLauncher::default(),
         &KwinCloser,
         &SystemdKiller,
+        &NotificationChooser,
     )
 }
 

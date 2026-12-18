@@ -25,6 +25,7 @@ model loaded once (ADR 0009); `src/main.rs` only parses arguments and wires the 
 | `cli`      | What `open`, `close`, `say`, `transcribe`, `listen` and `list` do, with exit codes: 0 ok, 1 failed, 3 no match, 4 unclear, 5 no command heard, 6 daemon lost its socket |
 | `command`  | Parse a transcript into a verb (`Open`/`Close`) and an app name; drop filler words (ADR 0006) |
 | `index`    | Scan `applications/` under `$XDG_DATA_HOME` and `$XDG_DATA_DIRS`; first id wins; skip `NoDisplay`/`Hidden`/non-applications; keep id, name, generic name, keywords, path |
+| `chooser`  | `Chooser` trait: on an ambiguous match, a notification with one button per candidate (ADR 0010) |
 | `matcher`  | Exact alias, then exact name, then nucleo fuzzy match; acts only if the best is near-perfect and well ahead of the runner-up |
 | `launcher` | `Launcher` trait: `kstart --application <desktop-id>` with a 5 s timeout; ids only from `index` (ADR 0004) |
 | `closer`   | `WindowCloser` (one-shot KWin script, reports over D-Bus) and `UnitKiller` (SIGTERM to `app-<id>@*.service`) (ADR 0003) |
@@ -41,6 +42,9 @@ model loaded once (ADR 0009); `src/main.rs` only parses arguments and wires the 
 - **Close:** transcript → `Close("firefox")` → matcher → desktop id `firefox` → KWin closes windows with
   `desktopFileName == "firefox"`; if none found or KWin is unavailable → SIGTERM to `app-firefox@*.service` units. No SIGTERM
   when KWin was reached but did not reply, so a "save changes?" prompt is never discarded.
+
+- **Ambiguous (`say` only):** matcher returns candidates → `chooser` asks → the clicked app goes to the
+  open or close flow above; no click does nothing. Typed `open`/`close` just exit 4.
 
 ## Verified platform facts (KDE Plasma/KWin 6.8.4)
 - `kstart --application <id>`: returns in ~150 ms, window gets focus even from a systemd service, app

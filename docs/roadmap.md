@@ -20,5 +20,4 @@
 - [x] Audible/visual "listening" cue (notification)
 
 ## Later (maybe)
-- Confirmation for ambiguous closes
-- Re-index on `.desktop` changes
+- [x] Confirmation for ambiguous closes (and opens): clickable choices (ADR 0010)

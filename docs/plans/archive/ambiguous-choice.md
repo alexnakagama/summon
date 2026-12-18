@@ -1,3 +1,5 @@
+Status: done 2026-12-18
+
 # Clickable choices for ambiguous matches
 **Goal:** when a spoken name is ambiguous, show a notification with one button per candidate (max 3); clicking one runs the open or close. No click means nothing happens.
 **ADR:** builds on docs/decisions/0005-when-to-act.md (new: 0010)
