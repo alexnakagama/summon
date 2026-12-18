@@ -1,0 +1,41 @@
+# summon
+
+Offline voice launcher for KDE Plasma (Wayland) on Fedora: say "open firefox" / "close firefox"
+and it happens. English only. Nothing leaves the machine.
+
+## Stack
+- Rust (edition 2024), single binary `summon`
+- Speech: whisper-rs (local model) + VAD; audio via cpal
+- Apps: freedesktop `.desktop` files, fuzzy-matched with nucleo
+- Closing: KWin script over D-Bus (zbus); SIGTERM fallback
+- Feedback: notify-rust desktop notifications
+
+Status: scaffold only. See [docs/roadmap.md](docs/roadmap.md) for what is built vs planned.
+
+## Commands
+- Build: `cargo build`
+- Run: `cargo run -- <args>`
+- Test: `cargo test`
+- Lint: `cargo clippy --all-targets -- -D warnings`
+- Format: `cargo fmt` (runs automatically after edits via hook)
+- **Verify (before saying "done")**: `cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test`
+
+## Hard rules
+- Fully offline: no network calls, no telemetry, no cloud APIs.
+- Never commit model files (`models/*.bin`).
+- Closing must be graceful first (KWin close = user clicking X); only SIGTERM as fallback, never SIGKILL.
+- Ambiguous or low-confidence close matches must not act silently.
+- Keep KWin/D-Bus, audio and process spawning behind traits so core logic is unit-testable.
+
+## Workflow
+- Plan before large changes; check [docs/roadmap.md](docs/roadmap.md) and [docs/decisions/](docs/decisions/).
+- Write/update tests with the change; run Verify before declaring done.
+- Keep diffs small and focused.
+- Don't commit unless asked.
+- Record non-obvious design choices as a new ADR in `docs/decisions/`.
+
+## Docs
+- [docs/architecture.md](docs/architecture.md): components and data flow
+- [docs/conventions.md](docs/conventions.md): code style, errors, testing
+- [docs/roadmap.md](docs/roadmap.md): milestones
+- [docs/decisions/](docs/decisions/): ADRs

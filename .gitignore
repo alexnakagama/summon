@@ -1,0 +1,4 @@
+/target
+.claude/settings.local.json
+# Whisper model files are large; download locally, never commit
+/models/*.bin
