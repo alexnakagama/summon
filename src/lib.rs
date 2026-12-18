@@ -8,3 +8,4 @@ pub mod index;
 pub mod launcher;
 pub mod matcher;
 pub mod notify;
+pub mod stt;

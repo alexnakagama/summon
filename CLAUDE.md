@@ -11,7 +11,7 @@ and it happens. English only. Nothing leaves the machine.
 - Closing: KWin script over D-Bus (zbus); fallback SIGTERM to `app-<id>@*` systemd units
 - Feedback: notify-rust desktop notifications
 
-Status: text CLI (Milestone 1); no voice yet. See [docs/roadmap.md](docs/roadmap.md) for what is built vs planned.
+Status: text CLI (Milestone 1) plus transcription from WAV files; no mic or daemon yet. See [docs/roadmap.md](docs/roadmap.md) for what is built vs planned.
 
 ## Commands
 - Build: `cargo build`
@@ -37,6 +37,7 @@ Status: text CLI (Milestone 1); no voice yet. See [docs/roadmap.md](docs/roadmap
 - Record non-obvious design choices as a new ADR in `docs/decisions/`.
 
 ## Docs
+- [docs/setup.md](docs/setup.md): build dependencies and speech model
 - [docs/architecture.md](docs/architecture.md): components and data flow
 - [docs/conventions.md](docs/conventions.md): code style, errors, testing
 - [docs/roadmap.md](docs/roadmap.md): milestones

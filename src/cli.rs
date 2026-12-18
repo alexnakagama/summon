@@ -7,6 +7,7 @@ use crate::command::{self, Verb};
 use crate::index::AppEntry;
 use crate::launcher::Launcher;
 use crate::matcher::{self, Match};
+use crate::stt::Transcriber;
 
 /// Exit codes; 2 is left to clap for usage errors.
 pub const OK: u8 = 0;
@@ -97,6 +98,38 @@ pub fn say(
     }
 }
 
+/// The words spoken in `samples`, or the outcome explaining why there are none.
+pub fn hear(samples: &[f32], transcriber: &dyn Transcriber) -> Result<String, Outcome> {
+    let text = transcriber
+        .transcribe(samples)
+        .map_err(|error| Outcome::new(FAILED, error.to_string()))?;
+    let text = strip_tags(&text);
+    if text.is_empty() {
+        return Err(Outcome::new(UNRECOGNIZED, "Didn't hear anything"));
+    }
+    Ok(text)
+}
+
+/// Drops whisper's non-speech tags, such as `[BLANK_AUDIO]` and `(music)`.
+fn strip_tags(text: &str) -> String {
+    let mut depth = 0u32;
+    let spoken: String = text
+        .chars()
+        .filter(|&c| match c {
+            '[' | '(' => {
+                depth += 1;
+                false
+            }
+            ']' | ')' => {
+                depth = depth.saturating_sub(1);
+                false
+            }
+            _ => depth == 0,
+        })
+        .collect();
+    spoken.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 /// One `id<TAB>name` line per app, sorted by name.
 pub fn list(apps: &[AppEntry]) -> String {
     let mut apps: Vec<_> = apps.iter().collect();
@@ -141,6 +174,7 @@ mod tests {
 
     use super::*;
     use crate::launcher::LaunchError;
+    use crate::stt::SttError;
 
     fn apps() -> Vec<AppEntry> {
         [
@@ -273,6 +307,41 @@ mod tests {
         let (outcome, launched) = say_with("hello there", &windows);
         assert_eq!(outcome.code, UNRECOGNIZED);
         assert!(launched.is_empty());
+    }
+
+    struct FakeTranscriber(Result<&'static str, &'static str>);
+
+    impl Transcriber for FakeTranscriber {
+        fn transcribe(&self, _: &[f32]) -> Result<String, SttError> {
+            self.0
+                .map(str::to_owned)
+                .map_err(|reason| SttError::Transcribe(reason.into()))
+        }
+    }
+
+    fn hear_with(result: Result<&'static str, &'static str>) -> Result<String, Outcome> {
+        hear(&[], &FakeTranscriber(result))
+    }
+
+    #[test]
+    fn hear_returns_the_spoken_words() {
+        assert_eq!(hear_with(Ok(" Open KCalc. ")).unwrap(), "Open KCalc.");
+        let tagged = hear_with(Ok("[MUSIC] Open (coughs) KCalc.")).unwrap();
+        assert_eq!(tagged, "Open KCalc.");
+    }
+
+    #[test]
+    fn hear_reports_silence() {
+        for text in ["", "[BLANK_AUDIO]", " (music) "] {
+            let outcome = hear_with(Ok(text)).unwrap_err();
+            assert_eq!(outcome, Outcome::new(UNRECOGNIZED, "Didn't hear anything"));
+        }
+    }
+
+    #[test]
+    fn hear_reports_transcriber_errors() {
+        let outcome = hear_with(Err("boom")).unwrap_err();
+        assert_eq!(outcome, Outcome::new(FAILED, "transcription failed: boom"));
     }
 
     #[test]

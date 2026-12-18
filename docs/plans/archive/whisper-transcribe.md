@@ -1,3 +1,5 @@
+Status: done 2026-12-18 (real-voice accuracy check postponed; see ADR 0007 and the roadmap)
+
 # Whisper transcription from WAV (`summon transcribe`)
 **Goal:** `summon transcribe <file.wav>` turns a 16 kHz WAV into text with a local whisper model, then runs it through the existing `say` path. Proves STT before the mic, VAD and daemon exist.   **ADR:** docs/decisions/0001-whisper-for-stt.md, 0006-transcript-commands.md
 

@@ -1,4 +1,5 @@
 use std::io::{self, Write};
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 use anyhow::Context;
@@ -6,8 +7,10 @@ use clap::{Parser, Subcommand};
 use summon::closer::kwin::KwinCloser;
 use summon::closer::units::SystemdKiller;
 use summon::config::{self, Config};
+use summon::index::AppEntry;
 use summon::launcher::KstartLauncher;
 use summon::notify::{DesktopNotifier, Notifier};
+use summon::stt::{self, WhisperTranscriber};
 use summon::{cli, index};
 
 /// Offline launcher for KDE Plasma.
@@ -34,6 +37,16 @@ enum Command {
     Say {
         #[arg(required = true)]
         text: Vec<String>,
+    },
+    /// Run the command spoken in a 16 kHz WAV file
+    Transcribe {
+        wav: PathBuf,
+        /// Whisper model file
+        #[arg(long)]
+        model: Option<PathBuf>,
+        /// Only print what was heard
+        #[arg(long)]
+        dry_run: bool,
     },
     /// List the apps summon knows about
     List,
@@ -72,17 +85,45 @@ fn run(command: Command) -> anyhow::Result<u8> {
             &KwinCloser,
             &SystemdKiller,
         ),
-        Command::Say { text } => cli::say(
-            &text.join(" "),
-            &apps,
-            &load_config()?.aliases,
-            &KstartLauncher::default(),
-            &KwinCloser,
-            &SystemdKiller,
-        ),
+        Command::Say { text } => say(&text.join(" "), &apps, &load_config()?),
+        Command::Transcribe {
+            wav,
+            model,
+            dry_run,
+        } => {
+            let config = load_config()?;
+            let model = model
+                .or_else(|| config.model.clone())
+                .or_else(config::default_model_path)
+                .context("no home directory")?;
+            // A bad recording fails before the slow model load.
+            let samples = stt::read_wav(&wav)?;
+            let transcriber = WhisperTranscriber::load(&model)?;
+            match cli::hear(&samples, &transcriber) {
+                Ok(text) => {
+                    writeln!(io::stdout(), "{text}")?;
+                    if dry_run {
+                        return Ok(cli::OK);
+                    }
+                    say(&text, &apps, &config)
+                }
+                Err(outcome) => outcome,
+            }
+        }
     };
     report(&outcome.message);
     Ok(outcome.code)
+}
+
+fn say(transcript: &str, apps: &[AppEntry], config: &Config) -> cli::Outcome {
+    cli::say(
+        transcript,
+        apps,
+        &config.aliases,
+        &KstartLauncher::default(),
+        &KwinCloser,
+        &SystemdKiller,
+    )
 }
 
 fn load_config() -> anyhow::Result<Config> {

@@ -13,6 +13,8 @@ use serde::Deserialize;
 pub struct Config {
     /// Spoken name to desktop id.
     pub aliases: BTreeMap<String, String>,
+    /// Whisper model file, instead of [`default_model_path`].
+    pub model: Option<PathBuf>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -33,6 +35,15 @@ pub fn default_path() -> Option<PathBuf> {
         .filter(|dir| dir.is_absolute())
         .or_else(|| env::home_dir().map(|home| home.join(".config")))?;
     Some(base.join("summon/config.toml"))
+}
+
+/// `$XDG_DATA_HOME/summon/ggml-base.en.bin`, or under `~/.local/share`.
+pub fn default_model_path() -> Option<PathBuf> {
+    let base = env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .filter(|dir| dir.is_absolute())
+        .or_else(|| env::home_dir().map(|home| home.join(".local/share")))?;
+    Some(base.join("summon/ggml-base.en.bin"))
 }
 
 /// A missing file means the default configuration.
@@ -67,6 +78,12 @@ mod tests {
     fn reads_aliases() {
         let config = load(&fixture("aliases.toml")).unwrap();
         assert_eq!(config.aliases["browser"], "org.mozilla.firefox");
+    }
+
+    #[test]
+    fn reads_model_path() {
+        let config = load(&fixture("model.toml")).unwrap();
+        assert_eq!(config.model, Some("/opt/models/ggml-small.en.bin".into()));
     }
 
     #[test]

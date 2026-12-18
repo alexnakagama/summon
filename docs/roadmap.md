@@ -10,7 +10,9 @@
 
 ## Milestone 2: voice daemon
 - [ ] cpal capture + VAD endpointing (press once, stops on silence, max length cap)
-- [ ] whisper-rs with English model, loaded once in daemon
+- [x] whisper-rs with English model: `summon transcribe <file.wav>` (ADR 0007)
+- [ ] Load the model once in the daemon
+- [ ] Measure accuracy with a real voice; choose `base.en` or `small.en` (ADR 0007)
 - [x] Command parser on transcripts (`summon say "<text>"`)
 - [ ] `summon daemon` + `summon trigger` over Unix socket
 - [ ] systemd user unit; docs for binding the KDE custom shortcut
