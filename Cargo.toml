@@ -6,6 +6,7 @@ edition = "2024"
 [dependencies]
 anyhow = "1.0.105"
 clap = { version = "4", features = ["derive"] }
+cpal = "0.18.2"
 freedesktop-desktop-entry = { version = "0.8", default-features = false }
 hound = "3.5.1"
 notify-rust = "4"

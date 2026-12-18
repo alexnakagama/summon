@@ -1,5 +1,6 @@
 //! Core logic of the `summon` voice launcher.
 
+pub mod audio;
 pub mod cli;
 pub mod closer;
 pub mod command;
@@ -9,3 +10,4 @@ pub mod launcher;
 pub mod matcher;
 pub mod notify;
 pub mod stt;
+pub mod vad;

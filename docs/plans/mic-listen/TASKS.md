@@ -1,14 +1,15 @@
 # Tasks: summon listen
-Status: not started
+Status: tasks 1-3 done; next is task 4
 
-- [ ] 1. Energy-VAD endpointer (pure logic)
+- [x] 1. Energy-VAD endpointer (pure logic)
+  - note: during calibration only levels above floor*factor (0.03) count as loud, so room noise over the floor is still measured
   - edit: `src/vad.rs` (new), `src/lib.rs` | read: `src/stt.rs:11` (SAMPLE_RATE)
   - contract: `pub struct VadConfig { frame_ms, onset_frames, hangover_ms, max_ms, no_speech_ms, calibrate_ms, preroll_ms: u32, floor: f32, factor: f32 }` + `Default` (30, 3, 800, 6000, 4000, 300, 300, 0.01, 3.0)
   - contract: `pub struct Endpointer::new(cfg: VadConfig)`; `fn push(&mut self, chunk: &[f32]) -> Option<End>` (buffers partial frames); `fn into_samples(self) -> Vec<f32>` (pre-roll + speech, trailing silence kept)
   - contract: `pub enum End { Silence, MaxLength, NoSpeech }`. A loud start during calibration still counts as speech (floor wins).
   - done: `cargo test vad::` (tests: silence→NoSpeech at 4 s; tone then silence→Silence; long tone→MaxLength; pre-roll kept; short click under onset_frames ignored)
 
-- [ ] 2. Audio source trait, pure conversions, recording loop
+- [x] 2. Audio source trait, pure conversions, recording loop
   - edit: `src/audio.rs` (new), `src/lib.rs` | read: `src/launcher.rs:23-27` (trait pattern), `src/stt.rs:16-26` (thiserror style)
   - contract: `pub trait AudioSource { fn read(&mut self, timeout: Duration) -> Result<Option<Vec<f32>>, AudioError>; }` 16 kHz mono; `Ok(None)` = stream ended
   - contract: `pub fn downmix(interleaved: &[f32], channels: u16) -> Vec<f32>`; `pub fn resample(input: &[f32], from_hz: u32, to_hz: u32) -> Vec<f32>` (linear; identity when equal)
@@ -16,7 +17,7 @@ Status: not started
   - contract: `pub enum AudioError { NoDevice, Format(String), Stream(String), Timeout }` (thiserror). `Timeout` if no chunk arrives for 2 s (mic dead).
   - done: `cargo test audio::` (FakeSource of scripted chunks; downmix stereo; resample 48k→16k length and DC value)
 
-- [ ] 3. cpal default-mic source (after: 2)
+- [x] 3. cpal default-mic source (after: 2)
   - edit: `Cargo.toml` (cpal), `src/audio.rs` | read: `src/audio.rs` (task 2)
   - contract: `pub struct MicSource { _stream: cpal::Stream, rx: mpsc::Receiver<Vec<f32>>, rate: u32, channels: u16 }`; `MicSource::open_default() -> Result<Self, AudioError>`. Handle `SampleFormat::F32` and `I16` (i16/32768), else `Format`; `read` does recv_timeout → downmix → resample
   - contract: callback never blocks or panics: `try_send`/`send` and ignore a disconnected receiver
