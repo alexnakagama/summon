@@ -16,6 +16,8 @@ pub const FAILED: u8 = 1;
 pub const NO_MATCH: u8 = 3;
 pub const AMBIGUOUS: u8 = 4;
 pub const UNRECOGNIZED: u8 = 5;
+/// The daemon lost its socket. Not [`FAILED`], so systemd restarts it.
+pub const SOCKET_LOST: u8 = 6;
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Outcome {

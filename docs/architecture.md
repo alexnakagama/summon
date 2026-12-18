@@ -1,6 +1,6 @@
 # Architecture
 
-> Status: Milestone 1 (text CLI) is built. The command parser, speech-to-text and one-shot microphone capture (`summon listen`, not yet tried with a real microphone) are built; the daemon modules below are **planned**.
+> Status: the text CLI, command parser, speech-to-text, microphone capture and the daemon with its trigger are built. Nothing has been tried with a real microphone yet.
 
 ## Runtime shape
 
@@ -15,13 +15,14 @@ summon daemon (systemd --user service, model kept loaded)
 Milestone 1 skips the voice front-end: `summon open <app>` / `summon close <app>` call
 `cli → matcher → launcher|closer` directly; `summon say <text>` runs `command` first, standing in for
 speech, and `summon transcribe <file.wav>` runs `stt` before that. `summon listen` records with `audio` and `vad`
-instead of reading a file (`src/main.rs` only parses arguments and wires them up).
+instead of reading a file. `summon daemon` runs the same pipeline once per `summon trigger`, with the
+model loaded once (ADR 0009); `src/main.rs` only parses arguments and wires the modules up.
 
 ## Modules
 
 | Module     | Responsibility |
 |------------|----------------|
-| `cli`      | What `open`, `close`, `say`, `transcribe`, `listen` and `list` do, with exit codes: 0 ok, 1 failed, 3 no match, 4 unclear, 5 no command heard |
+| `cli`      | What `open`, `close`, `say`, `transcribe`, `listen` and `list` do, with exit codes: 0 ok, 1 failed, 3 no match, 4 unclear, 5 no command heard, 6 daemon lost its socket |
 | `command`  | Parse a transcript into a verb (`Open`/`Close`) and an app name; drop filler words (ADR 0006) |
 | `index`    | Scan `applications/` under `$XDG_DATA_HOME` and `$XDG_DATA_DIRS`; first id wins; skip `NoDisplay`/`Hidden`/non-applications; keep id, name, generic name, keywords, path |
 | `matcher`  | Exact alias, then exact name, then nucleo fuzzy match; acts only if the best is near-perfect and well ahead of the runner-up |
@@ -32,12 +33,7 @@ instead of reading a file (`src/main.rs` only parses arguments and wires them up
 | `audio`    | `AudioSource` trait: default mic via cpal, downmixed and resampled to 16 kHz mono; `record` reads one utterance (ADR 0008) |
 | `vad`      | Energy-based endpointing: detect speech start, stop after trailing silence, cap the length (ADR 0008) |
 | `notify`   | `Notifier` trait: desktop notifications for results and errors |
-
-## Planned modules
-
-| Module    | Responsibility |
-|-----------|----------------|
-| `ipc`     | `daemon` and `trigger` over a Unix socket |
+| `ipc`      | The daemon's trigger socket: bind, send, wait for and discard triggers (ADR 0009) |
 
 ## Key flows
 - **Open:** transcript → `Open("fire fox")` → matcher → `org.mozilla.firefox` → `kstart --application

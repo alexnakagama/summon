@@ -6,6 +6,7 @@ pub mod closer;
 pub mod command;
 pub mod config;
 pub mod index;
+pub mod ipc;
 pub mod launcher;
 pub mod matcher;
 pub mod notify;

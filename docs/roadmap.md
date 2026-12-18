@@ -12,12 +12,12 @@
 - [x] cpal capture + VAD endpointing: `summon listen` (ADR 0008)
 - [ ] Check `summon listen` with a real microphone and tune the VAD thresholds (ADR 0008)
 - [x] whisper-rs with English model: `summon transcribe <file.wav>` (ADR 0007)
-- [ ] Load the model once in the daemon
+- [x] Load the model once in the daemon
 - [ ] Measure accuracy with a real voice; choose `base.en` or `small.en` (ADR 0007)
 - [x] Command parser on transcripts (`summon say "<text>"`)
-- [ ] `summon daemon` + `summon trigger` over Unix socket
-- [ ] systemd user unit; docs for binding the KDE custom shortcut
-- [ ] Audible/visual "listening" cue
+- [x] `summon daemon` + `summon trigger` over Unix socket
+- [x] systemd user unit; docs for binding the KDE custom shortcut
+- [x] Audible/visual "listening" cue (notification)
 
 ## Later (maybe)
 - Confirmation for ambiguous closes

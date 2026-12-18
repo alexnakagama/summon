@@ -30,6 +30,28 @@ It records from the default microphone (on Fedora, ALSA goes through PipeWire), 
 `wpctl status` lists one under Sources. Wait for "Listening…", then speak. Recording stops after
 0.8 s of silence or at 6 s, and gives up if nothing is said within 4 s (exit code 5).
 
+## Daemon and shortcut
+`summon daemon` keeps the model loaded, and `summon trigger` makes it record one command. Run the
+daemon as a systemd user service. From the repository:
+
+```sh
+cargo install --path .
+# install -m 644 also clears an executable bit, which systemd warns about
+install -D -m 644 packaging/summon.service ~/.config/systemd/user/summon.service
+systemctl --user daemon-reload
+systemctl --user enable --now summon
+```
+
+Then bind a key: System Settings → Keyboard → Shortcuts → Add New → Command, enter
+`~/.cargo/bin/summon trigger` and assign Meta+Space.
+
+The daemon's output is in `journalctl --user -u summon`. Apps and aliases are re-read on every
+trigger, but restart it after changing `model` or reinstalling:
+
+```sh
+systemctl --user restart summon
+```
+
 ## Model test
 ```sh
 SUMMON_TEST_MODEL=~/.local/share/summon/ggml-base.en.bin cargo test stt:: -- --ignored

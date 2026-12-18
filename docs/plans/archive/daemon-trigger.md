@@ -1,3 +1,5 @@
+Status: done 2026-12-18 (mic recording path through the daemon unverified: no microphone)
+
 # summon daemon + trigger
 **Goal:** `summon daemon` keeps the Whisper model loaded; `summon trigger` (bound to a KDE shortcut) makes it record one command and run it.
 **ADR:** docs/decisions/0002-daemon-with-trigger.md (new: 0009)

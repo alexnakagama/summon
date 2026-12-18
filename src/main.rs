@@ -1,9 +1,12 @@
+use std::convert::Infallible;
 use std::io::{self, Write};
-use std::path::PathBuf;
+use std::os::unix::net::UnixListener;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use anyhow::Context;
 use clap::{Parser, Subcommand};
+use notify_rust::{Hint, Notification, Timeout};
 use summon::audio::MicSource;
 use summon::closer::kwin::KwinCloser;
 use summon::closer::units::SystemdKiller;
@@ -11,9 +14,9 @@ use summon::config::{self, Config};
 use summon::index::AppEntry;
 use summon::launcher::KstartLauncher;
 use summon::notify::{DesktopNotifier, Notifier};
-use summon::stt::{self, WhisperTranscriber};
+use summon::stt::{self, Transcriber, WhisperTranscriber};
 use summon::vad::VadConfig;
-use summon::{audio, cli, index};
+use summon::{audio, cli, index, ipc};
 
 /// Offline launcher for KDE Plasma.
 #[derive(Parser)]
@@ -64,6 +67,14 @@ enum Command {
     },
     /// List the apps summon knows about
     List,
+    /// Keep the model loaded and listen on every trigger
+    Daemon {
+        /// Whisper model file
+        #[arg(long)]
+        model: Option<PathBuf>,
+    },
+    /// Ask the running daemon to listen for one command
+    Trigger,
 }
 
 fn main() -> ExitCode {
@@ -77,8 +88,18 @@ fn main() -> ExitCode {
 }
 
 fn run(command: Command) -> anyhow::Result<u8> {
+    // Neither of these needs the app scan: the daemon scans on every trigger.
+    match command {
+        Command::Daemon { model } => return daemon(model),
+        Command::Trigger => {
+            ipc::send_trigger(&socket_path()?)?;
+            return Ok(cli::OK);
+        }
+        _ => {}
+    }
     let apps = index::scan(&index::default_dirs());
     let outcome = match command {
+        Command::Daemon { .. } | Command::Trigger => unreachable!("handled above"),
         Command::List => {
             return match io::stdout().write_all(cli::list(&apps).as_bytes()) {
                 // `summon list | head` closes the pipe early.
@@ -129,29 +150,97 @@ fn run(command: Command) -> anyhow::Result<u8> {
             let config = load_config()?;
             // Loaded before the mic opens, so nobody talks during the model load.
             let transcriber = WhisperTranscriber::load(&resolve_model(model, &config)?)?;
-            let mut mic = MicSource::open_default()?;
-            eprintln!("Listening…");
-            let (samples, end) = audio::record(&mut mic, VadConfig::default())?;
-            drop(mic);
-            // Saved first, so a failed transcription still leaves the sample.
-            if let Some(path) = save {
-                stt::write_wav(&path, &samples)?;
-            }
-            match cli::utterance(samples, end).and_then(|samples| cli::hear(&samples, &transcriber))
-            {
-                Ok(text) => {
-                    writeln!(io::stdout(), "{text}")?;
-                    if dry_run {
-                        return Ok(cli::OK);
-                    }
-                    say(&text, &apps, &config)
-                }
-                Err(outcome) => outcome,
+            let cue = || eprintln!("Listening…");
+            match listen_once(&transcriber, &apps, &config, dry_run, save.as_deref(), cue)? {
+                Some(outcome) => outcome,
+                None => return Ok(cli::OK),
             }
         }
     };
     report(&outcome.message);
     Ok(outcome.code)
+}
+
+/// Runs one command per trigger until the process is stopped.
+fn daemon(model: Option<PathBuf>) -> anyhow::Result<u8> {
+    let config = load_config()?;
+    // Loaded before binding, so a trigger is only accepted once it can be served.
+    let transcriber = WhisperTranscriber::load(&resolve_model(model, &config)?)?;
+    let listener = ipc::bind(&socket_path()?)?;
+    let Err(error) = serve(&listener, &transcriber);
+    report(&format!("socket error, stopping: {error}"));
+    Ok(cli::SOCKET_LOST)
+}
+
+/// The daemon's loop. Only a socket error ends it.
+fn serve(listener: &UnixListener, transcriber: &dyn Transcriber) -> io::Result<Infallible> {
+    loop {
+        ipc::wait_for_trigger(listener)?;
+        // Re-read every time, so new apps and aliases work without a restart.
+        let apps = index::scan(&index::default_dirs());
+        let result = load_config().and_then(|config| {
+            listen_once(transcriber, &apps, &config, false, None, listening_cue)
+        });
+        match result {
+            Ok(Some(outcome)) => report(&outcome.message),
+            Ok(None) => {}
+            Err(error) => report(&format!("{error:#}")),
+        }
+        // Triggers sent while busy are dropped, not replayed.
+        ipc::discard_pending(listener)?;
+    }
+}
+
+fn socket_path() -> anyhow::Result<PathBuf> {
+    ipc::socket_path().context("XDG_RUNTIME_DIR is not set")
+}
+
+/// Tells the user the mic is open. Not a [`Notifier`] message: it must not linger.
+fn listening_cue() {
+    eprintln!("Listening…");
+    let shown = Notification::new()
+        .appname("summon")
+        .summary("summon")
+        .body("Listening…")
+        .hint(Hint::Transient(true))
+        // The VAD cap on a recording.
+        .timeout(Timeout::Milliseconds(6000))
+        .show();
+    if let Err(error) = shown {
+        eprintln!("cannot show a notification: {error}");
+    }
+}
+
+/// Records one command from the microphone and runs it. `None` after a dry run.
+/// `cue` runs once the mic is open.
+fn listen_once(
+    transcriber: &dyn Transcriber,
+    apps: &[AppEntry],
+    config: &Config,
+    dry_run: bool,
+    save: Option<&Path>,
+    cue: impl FnOnce(),
+) -> anyhow::Result<Option<cli::Outcome>> {
+    let mut mic = MicSource::open_default()?;
+    cue();
+    let (samples, end) = audio::record(&mut mic, VadConfig::default())?;
+    drop(mic);
+    // Saved first, so a failed transcription still leaves the sample.
+    if let Some(path) = save {
+        stt::write_wav(path, &samples)?;
+    }
+    let outcome =
+        match cli::utterance(samples, end).and_then(|samples| cli::hear(&samples, transcriber)) {
+            Ok(text) => {
+                writeln!(io::stdout(), "{text}")?;
+                if dry_run {
+                    return Ok(None);
+                }
+                say(&text, apps, config)
+            }
+            Err(outcome) => outcome,
+        };
+    Ok(Some(outcome))
 }
 
 fn say(transcript: &str, apps: &[AppEntry], config: &Config) -> cli::Outcome {

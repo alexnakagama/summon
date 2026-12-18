@@ -11,7 +11,7 @@ and it happens. English only. Nothing leaves the machine.
 - Closing: KWin script over D-Bus (zbus); fallback SIGTERM to `app-<id>@*` systemd units
 - Feedback: notify-rust desktop notifications
 
-Status: text CLI (Milestone 1) plus transcription from WAV files; no mic or daemon yet. See [docs/roadmap.md](docs/roadmap.md) for what is built vs planned.
+Status: text CLI, speech-to-text, mic capture and the daemon + trigger are built; not yet tried with a real microphone. See [docs/roadmap.md](docs/roadmap.md) for what is built vs planned.
 
 ## Commands
 - Build: `cargo build`

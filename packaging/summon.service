@@ -1,0 +1,13 @@
+[Unit]
+Description=summon voice launcher daemon
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+ExecStart=%h/.cargo/bin/summon daemon
+Restart=on-failure
+# Exit code 1 is a startup error (config, model, socket) that a restart would repeat.
+RestartPreventExitStatus=1
+
+[Install]
+WantedBy=graphical-session.target
