@@ -1,3 +1,5 @@
+Status: done 2026-12-18
+
 # Transcript command parser + `summon say`
 **Goal:** turn raw Whisper-style text ("Uh, could you open Firefox, please?") into open/close of one app, testable without a microphone.   **ADR:** builds on `docs/decisions/0005-when-to-act.md`
 

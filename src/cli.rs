@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 
 use crate::closer::{CloseError, UnitKiller, WindowCloser};
+use crate::command::{self, Verb};
 use crate::index::AppEntry;
 use crate::launcher::Launcher;
 use crate::matcher::{self, Match};
@@ -12,6 +13,7 @@ pub const OK: u8 = 0;
 pub const FAILED: u8 = 1;
 pub const NO_MATCH: u8 = 3;
 pub const AMBIGUOUS: u8 = 4;
+pub const UNRECOGNIZED: u8 = 5;
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Outcome {
@@ -71,6 +73,27 @@ pub fn close(
         (Ok(0), Some(error)) => Outcome::new(FAILED, format!("Cannot close {name}: {error}")),
         (Ok(_), _) => Outcome::new(OK, format!("Asked {name} to quit")),
         (Err(error), _) => Outcome::new(FAILED, format!("Cannot close {name}: {error}")),
+    }
+}
+
+/// Parses a speech transcript and runs the command in it, if there is one.
+pub fn say(
+    transcript: &str,
+    apps: &[AppEntry],
+    aliases: &BTreeMap<String, String>,
+    launcher: &dyn Launcher,
+    windows: &dyn WindowCloser,
+    units: &dyn UnitKiller,
+) -> Outcome {
+    let Some(command) = command::parse(transcript) else {
+        return Outcome::new(
+            UNRECOGNIZED,
+            format!("Didn't catch a command in \"{transcript}\""),
+        );
+    };
+    match command.verb {
+        Verb::Open => open(&command.app, apps, aliases, launcher),
+        Verb::Close => close(&command.app, apps, aliases, windows, units),
     }
 }
 
@@ -208,6 +231,48 @@ mod tests {
         assert_eq!(close_with(Err(unavailable()), 0), (FAILED, 1));
         let silent = CloseError::NoReply(Duration::from_secs(2));
         assert_eq!(close_with(Err(silent), 1), (FAILED, 0));
+    }
+
+    fn say_with(transcript: &str, windows: &FakeWindows) -> (Outcome, Vec<String>) {
+        let launcher = FakeLauncher::default();
+        let units = FakeUnits {
+            running: 0,
+            calls: Cell::new(0),
+        };
+        let outcome = say(
+            transcript,
+            &apps(),
+            &BTreeMap::new(),
+            &launcher,
+            windows,
+            &units,
+        );
+        (outcome, launcher.0.into_inner())
+    }
+
+    #[test]
+    fn say_opens_through_the_launcher() {
+        let windows = FakeWindows(Cell::new(None));
+        let (outcome, launched) = say_with("Could you open KCalc, please?", &windows);
+        assert_eq!(outcome, Outcome::new(OK, "Opening KCalc"));
+        assert_eq!(launched, ["org.kde.kcalc"]);
+    }
+
+    #[test]
+    fn say_closes_through_the_window_closer() {
+        let windows = FakeWindows(Cell::new(Some(Ok(1))));
+        let (outcome, launched) = say_with("Close KCalc.", &windows);
+        assert_eq!(outcome, Outcome::new(OK, "Closing KCalc (1 window)"));
+        assert!(launched.is_empty());
+    }
+
+    #[test]
+    fn say_does_nothing_without_a_command() {
+        // FakeWindows panics if called.
+        let windows = FakeWindows(Cell::new(None));
+        let (outcome, launched) = say_with("hello there", &windows);
+        assert_eq!(outcome.code, UNRECOGNIZED);
+        assert!(launched.is_empty());
     }
 
     #[test]

@@ -2,6 +2,7 @@
 
 pub mod cli;
 pub mod closer;
+pub mod command;
 pub mod config;
 pub mod index;
 pub mod launcher;

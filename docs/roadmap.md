@@ -11,7 +11,7 @@
 ## Milestone 2: voice daemon
 - [ ] cpal capture + VAD endpointing (press once, stops on silence, max length cap)
 - [ ] whisper-rs with English model, loaded once in daemon
-- [ ] Command parser on transcripts
+- [x] Command parser on transcripts (`summon say "<text>"`)
 - [ ] `summon daemon` + `summon trigger` over Unix socket
 - [ ] systemd user unit; docs for binding the KDE custom shortcut
 - [ ] Audible/visual "listening" cue

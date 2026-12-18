@@ -1,0 +1,109 @@
+//! Turns a speech transcript into a command.
+
+const OPEN_VERBS: &[&str] = &["open", "launch", "start", "run"];
+const CLOSE_VERBS: &[&str] = &["close", "quit", "exit", "kill", "stop"];
+/// Words Whisper commonly hears around a command; dropped wherever they appear.
+const FILLER: &[&str] = &[
+    "uh", "um", "please", "could", "can", "you", "would", "hey", "summon", "the", "app",
+];
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Verb {
+    Open,
+    Close,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Command {
+    pub verb: Verb,
+    pub app: String,
+}
+
+/// The first verb and the words after it, up to "and". `None` if either is missing.
+pub fn parse(transcript: &str) -> Option<Command> {
+    let mut words = transcript
+        .split_whitespace()
+        .map(|word| {
+            word.chars()
+                .filter(|c| c.is_alphanumeric())
+                .collect::<String>()
+                .to_lowercase()
+        })
+        .filter(|word| !word.is_empty() && !FILLER.contains(&word.as_str()));
+    let verb = words.find_map(|word| verb(&word))?;
+    let app = words
+        .take_while(|word| word != "and")
+        .collect::<Vec<_>>()
+        .join(" ");
+    (!app.is_empty()).then_some(Command { verb, app })
+}
+
+fn verb(word: &str) -> Option<Verb> {
+    if OPEN_VERBS.contains(&word) {
+        Some(Verb::Open)
+    } else if CLOSE_VERBS.contains(&word) {
+        Some(Verb::Close)
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn command(verb: Verb, app: &str) -> Option<Command> {
+        Some(Command {
+            verb,
+            app: app.into(),
+        })
+    }
+
+    #[test]
+    fn ignores_case_and_punctuation() {
+        assert_eq!(parse("Open, Firefox!"), command(Verb::Open, "firefox"));
+        assert_eq!(parse("CLOSE KCalc."), command(Verb::Close, "kcalc"));
+    }
+
+    #[test]
+    fn drops_filler_words() {
+        assert_eq!(
+            parse("Uh, hey summon, could you open the Firefox app, please?"),
+            command(Verb::Open, "firefox")
+        );
+        assert_eq!(
+            parse("um can you would you close Firefox"),
+            command(Verb::Close, "firefox")
+        );
+    }
+
+    #[test]
+    fn knows_every_synonym() {
+        for word in ["open", "launch", "start", "run"] {
+            assert_eq!(parse(&format!("{word} kate")), command(Verb::Open, "kate"));
+        }
+        for word in ["close", "quit", "exit", "kill", "stop"] {
+            assert_eq!(parse(&format!("{word} kate")), command(Verb::Close, "kate"));
+        }
+    }
+
+    #[test]
+    fn leaves_split_names_for_the_matcher() {
+        assert_eq!(parse("open fire fox"), command(Verb::Open, "fire fox"));
+    }
+
+    #[test]
+    fn cuts_at_and() {
+        assert_eq!(
+            parse("open firefox and close spotify"),
+            command(Verb::Open, "firefox")
+        );
+    }
+
+    #[test]
+    fn rejects_incomplete_commands() {
+        for transcript in ["firefox", "open", "please open the app", "", "  ", "..."] {
+            assert_eq!(parse(transcript), None, "{transcript:?}");
+        }
+    }
+}

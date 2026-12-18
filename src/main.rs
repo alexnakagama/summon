@@ -30,6 +30,11 @@ enum Command {
         #[arg(required = true)]
         app: Vec<String>,
     },
+    /// Run a spoken-style command, such as "could you open Firefox?"
+    Say {
+        #[arg(required = true)]
+        text: Vec<String>,
+    },
     /// List the apps summon knows about
     List,
 }
@@ -64,6 +69,14 @@ fn run(command: Command) -> anyhow::Result<u8> {
             &app.join(" "),
             &apps,
             &load_config()?.aliases,
+            &KwinCloser,
+            &SystemdKiller,
+        ),
+        Command::Say { text } => cli::say(
+            &text.join(" "),
+            &apps,
+            &load_config()?.aliases,
+            &KstartLauncher::default(),
             &KwinCloser,
             &SystemdKiller,
         ),
