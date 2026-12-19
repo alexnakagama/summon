@@ -144,6 +144,13 @@ fn arrange_target(
             "made full screen",
         ),
         WindowAction::Restore => ("restore", format!("Restoring {name}"), "restored"),
+        WindowAction::TileLeft => ("move", format!("Moving {name} to the left"), "moved"),
+        WindowAction::TileRight => ("move", format!("Moving {name} to the right"), "moved"),
+        WindowAction::MoveToDesktop(number) => (
+            "move",
+            format!("Moving {name} to desktop {number}"),
+            "moved",
+        ),
     };
     match arranger.arrange(target, action) {
         Ok(Arranged::Done) => Outcome::new(OK, doing),
@@ -155,6 +162,14 @@ fn arrange_target(
             Outcome::new(FAILED, format!("{name} {gone}"))
         }
         Ok(Arranged::Unsupported) => Outcome::new(FAILED, format!("{name} can't be {done}")),
+        Ok(Arranged::NoSuchDesktop) => {
+            // Only `MoveToDesktop` gets this answer.
+            let desktop = match action {
+                WindowAction::MoveToDesktop(number) => format!(" {number}"),
+                _ => String::new(),
+            };
+            Outcome::new(FAILED, format!("There is no desktop{desktop}"))
+        }
         Err(error) => Outcome::new(FAILED, format!("Cannot {verb} {name}: {error}")),
     }
 }
@@ -238,6 +253,11 @@ pub fn say(
                 Verb::Arrange(WindowAction::Maximize) => "Maximize",
                 Verb::Arrange(WindowAction::Fullscreen) => "Full screen",
                 Verb::Arrange(WindowAction::Restore) => "Restore",
+                Verb::Arrange(
+                    WindowAction::TileLeft
+                    | WindowAction::TileRight
+                    | WindowAction::MoveToDesktop(_),
+                ) => "Move",
             };
             let question = format!("{verb} which app for \"{query}\"?");
             let picked = chooser.choose(&question, &candidates);
@@ -645,6 +665,31 @@ mod tests {
     }
 
     #[test]
+    fn say_moves_the_focused_window() {
+        let said = say_this("move this to the right", focused(""));
+        assert_eq!(
+            said.outcome,
+            Outcome::new(OK, "Moving this window to the right")
+        );
+        assert_eq!(said.arranged, [("{1}".to_owned(), WindowAction::TileRight)]);
+    }
+
+    #[test]
+    fn say_moves_the_picked_app() {
+        let said = say_choosing("move fire to desktop two", Some("b.fire"));
+        assert_eq!(
+            said.outcome,
+            Outcome::new(OK, "Moving Firefox to desktop 2")
+        );
+        assert_eq!(
+            said.arranged,
+            [("b.fire".to_owned(), WindowAction::MoveToDesktop(2))]
+        );
+        assert_eq!(said.questions, ["Move which app for \"fire\"?"]);
+        assert!(said.launched.is_empty());
+    }
+
+    #[test]
     fn say_refuses_this_without_a_window() {
         for transcript in ["close this", "minimize this"] {
             let none = say_this(transcript, Ok(None));
@@ -745,6 +790,29 @@ mod tests {
         let broken = arrange_app(&apps[0], WindowAction::Restore, &BrokenArranger);
         assert_eq!(broken.code, FAILED);
         assert!(broken.message.starts_with("Cannot restore KCalc: "));
+    }
+
+    #[test]
+    fn placement_messages() {
+        let apps = apps();
+        let place =
+            |action, answer| arrange_app(&apps[0], action, &FakeArranger::new(answer)).message;
+        let desktop = WindowAction::MoveToDesktop(9);
+        assert_eq!(
+            place(WindowAction::TileLeft, Arranged::Done),
+            "Moving KCalc to the left"
+        );
+        assert_eq!(
+            place(WindowAction::TileRight, Arranged::Unsupported),
+            "KCalc can't be moved"
+        );
+        assert_eq!(place(desktop, Arranged::Done), "Moving KCalc to desktop 9");
+        assert_eq!(
+            place(desktop, Arranged::NoSuchDesktop),
+            "There is no desktop 9"
+        );
+        let broken = arrange_app(&apps[0], desktop, &BrokenArranger);
+        assert!(broken.message.starts_with("Cannot move KCalc: "));
     }
 
     #[test]

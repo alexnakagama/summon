@@ -17,6 +17,7 @@ use summon::chooser::NotificationChooser;
 use summon::closer::CloseError;
 use summon::closer::kwin::KwinCloser;
 use summon::closer::units::SystemdKiller;
+use summon::command;
 use summon::config::{self, Config};
 use summon::focuser::KwinFocuser;
 use summon::index::AppEntry;
@@ -70,6 +71,14 @@ enum Command {
     Restore {
         #[arg(required = true)]
         app: Vec<String>,
+    },
+    /// Move an app's window to half of the screen or to another desktop
+    Move {
+        #[arg(required = true)]
+        app: Vec<String>,
+        /// "left", "right" or a desktop number
+        #[arg(long, value_parser = place)]
+        to: WindowAction,
     },
     /// Run a spoken-style command, such as "could you open Firefox?"
     Say {
@@ -176,6 +185,7 @@ fn run(command: Command) -> anyhow::Result<u8> {
         Command::Maximize { app } => arrange(&app, &apps, WindowAction::Maximize)?,
         Command::Fullscreen { app } => arrange(&app, &apps, WindowAction::Fullscreen)?,
         Command::Restore { app } => arrange(&app, &apps, WindowAction::Restore)?,
+        Command::Move { app, to } => arrange(&app, &apps, to)?,
         Command::Say { text } => {
             let config = load_config()?;
             say(&text.join(" "), &apps, &config, active::capture())
@@ -359,6 +369,10 @@ fn listen_once(
         Err(outcome) => outcome,
     };
     Ok(Some(outcome))
+}
+
+fn place(text: &str) -> Result<WindowAction, &'static str> {
+    command::destination(text).ok_or(r#"expected "left", "right" or a desktop number"#)
 }
 
 fn arrange(

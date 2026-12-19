@@ -14,7 +14,7 @@ summon daemon (systemd --user service, model kept loaded)
 
 Milestone 1 skips the voice front-end: `summon open <app>` / `summon close <app>` /
 `summon focus <app>` call `cli → matcher → launcher|closer|focuser` directly, as `summon minimize|maximize|fullscreen|restore <app>`
-do with `arranger`; `summon say <text>` runs `command` first, standing in for
+and `summon move <app> --to <place>` do with `arranger`; `summon say <text>` runs `command` first, standing in for
 speech, and `summon transcribe <file.wav>` runs `stt` before that. `summon listen` records with `audio` and `vad`
 instead of reading a file. When a command says "this" ("close this"), it acts on the window `active`
 captured, at the start of recording for `listen` and the daemon (ADR 0015). `summon daemon` runs the same pipeline once per `summon trigger`, with the
@@ -25,8 +25,8 @@ and only scores the result (ADR 0012). `src/main.rs` only parses arguments and w
 
 | Module     | Responsibility |
 |------------|----------------|
-| `cli`      | What `open`, `close`, `focus`, `minimize`, `maximize`, `fullscreen`, `restore`, `say`, `transcribe`, `listen` and `list` do, with exit codes: 0 ok, 1 failed, 3 no match, 4 unclear, 5 no command heard, 6 daemon lost its socket |
-| `command`  | Parse a transcript into a verb (`Open`/`Close`/`Focus`/`Arrange`) and an app name or "this"; drop filler words (ADR 0006, ADR 0015) |
+| `cli`      | What `open`, `close`, `focus`, `minimize`, `maximize`, `fullscreen`, `restore`, `move`, `say`, `transcribe`, `listen` and `list` do, with exit codes: 0 ok, 1 failed, 3 no match, 4 unclear, 5 no command heard, 6 daemon lost its socket |
+| `command`  | Parse a transcript into a verb (`Open`/`Close`/`Focus`/`Arrange`) and an app name or "this", with the place for a move; drop filler words (ADR 0006, ADR 0015, ADR 0016) |
 | `index`    | Scan `applications/` under `$XDG_DATA_HOME` and `$XDG_DATA_DIRS`; first id wins; skip `NoDisplay`/`Hidden`/non-applications; keep id, name, generic name, keywords, path |
 | `chooser`  | `Chooser` trait: on an ambiguous match, a notification with one button per candidate (ADR 0010) |
 | `matcher`  | Exact alias, then exact name, then nucleo fuzzy match; acts only if the best is near-perfect and well ahead of the runner-up |
@@ -34,7 +34,7 @@ and only scores the result (ADR 0012). `src/main.rs` only parses arguments and w
 | `active`   | Captures the focused normal window with a one-shot KWin script (ADR 0015) |
 | `closer`   | `WindowCloser` (one-shot KWin script on a `Target`, an app or one window; reports over D-Bus) and `UnitKiller` (SIGTERM to `app-<id>@*.service`) (ADR 0003) |
 | `focuser`  | `WindowFocuser` trait: activates the app's topmost window with the same KWin script runner (ADR 0013) |
-| `arranger` | `WindowArranger` trait: minimizes all the targeted windows, or maximizes, fullscreens or restores the topmost, with the same runner (ADR 0014) |
+| `arranger` | `WindowArranger` trait: minimizes all the targeted windows, or maximizes, fullscreens, restores, tiles or moves to a desktop the topmost, with the same runner (ADR 0014, ADR 0016) |
 | `config`   | `~/.config/summon/config.toml`: `model`, `[aliases]` |
 | `stt`      | `Transcriber` trait: whisper-rs with a local English model; reads 16 kHz WAV files (ADR 0007), writes them for `listen --save` |
 | `prompt`   | App names and alias keys as whisper's initial prompt (ADR 0011) |
@@ -55,6 +55,8 @@ and only scores the result (ADR 0012). `src/main.rs` only parses arguments and w
   with that `desktopFileName`; if there is none, "not running" and nothing is launched.
 - **Window control:** transcript → `Arrange(Maximize)` + `"firefox"` → matcher → desktop id → KWin changes
   the app's window(s); "not running" or "can't be maximized" otherwise, and nothing is launched.
+- **Placement:** transcript → `Arrange(TileLeft)` + `"firefox"` → same path as window control → KWin sets the
+  topmost window to the left half of its screen, or changes its desktop ("there is no desktop 9" if missing).
 - **This window:** `active` captures the focused window → transcript → `Close`/`Arrange` + `This` → KWin
   acts on that window only, by its `internalId`. No matcher, chooser or SIGTERM.
 - **Ambiguous (`say` only):** matcher returns candidates → `chooser` asks → the clicked app goes to the

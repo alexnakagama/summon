@@ -33,6 +33,9 @@ It records from the default microphone (on Fedora, ALSA goes through PipeWire), 
 "close this", "minimize this", "maximize this", "full screen this" and "restore this" act on the window
 that had focus when recording started. With `summon say` from a terminal, that is the terminal.
 
+"move", "put", "send" or "snap" place a window: "move this to the left", "put firefox on the right",
+"move firefox to desktop two". Typed: `summon move firefox --to left` (or `right`, or a desktop number).
+
 ## Daemon and shortcut
 `summon daemon` keeps the model loaded, and `summon trigger` makes it record one command. Run the
 daemon as a systemd user service. From the repository:
@@ -56,7 +59,7 @@ systemctl --user restart summon
 ```
 
 ## Measuring accuracy
-`summon eval` scores labelled recordings without opening, closing, focusing or arranging anything (ADR 0012). Record your
+`summon eval` scores labelled recordings without opening, closing, focusing, arranging or moving anything (ADR 0012). Record your
 own commands into `models/samples/` (gitignored):
 
 ```sh

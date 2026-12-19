@@ -1,3 +1,5 @@
+Status: done 2026-12-19
+
 # Window placement
 **Goal:** "move this to the left", "put firefox on the right" and "move firefox to desktop two" place the topmost window on a half of its screen or on a numbered virtual desktop.
 **ADR:** extends [0014](../../decisions/0014-window-control.md) and [0015](../../decisions/0015-this-window.md); new 0016 at the end

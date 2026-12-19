@@ -271,6 +271,14 @@ mod tests {
         assert_eq!(verdict("close this", None), Verdict::Wrong);
     }
 
+    #[test]
+    fn each_side_is_its_own_action() {
+        let label = "\"a.wav\" = \"move firefox to the left\"";
+        let left = || cases(label).unwrap().remove(0).expected;
+        assert_eq!(verdict("snap firefox left", left()), Verdict::Ok);
+        assert_eq!(verdict("move firefox to the right", left()), Verdict::Wrong);
+    }
+
     fn scored(verdict: Verdict, ms: u64) -> Scored {
         Scored {
             file: "a.wav".into(),

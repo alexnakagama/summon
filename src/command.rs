@@ -11,6 +11,14 @@ const MAXIMIZE_VERBS: &[&str] = &["maximize", "maximise"];
 /// "full" is one too, but only in "full screen".
 const FULLSCREEN_VERBS: &[&str] = &["fullscreen"];
 const RESTORE_VERBS: &[&str] = &["restore", "unmaximize"];
+/// These need a place after the app, as in "move kate to the left".
+const MOVE_VERBS: &[&str] = &["move", "put", "send", "snap"];
+/// May come before the place.
+const PLACE_LINKS: &[&str] = &["to", "on", "onto"];
+/// Desktop numbers as words; the first is desktop 1.
+const NUMBERS: &[&str] = &[
+    "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
+];
 /// Dropped when it follows a focus verb, as in "switch to" or "show me".
 const FOCUS_LINKS: &[&str] = &["to", "on", "me"];
 /// Words Whisper commonly hears around a command; dropped wherever they appear.
@@ -44,7 +52,8 @@ pub struct Command {
     pub object: Object,
 }
 
-/// The first verb and the words after it, up to "and". `None` if either is missing.
+/// The first verb and the words after it, up to "and". `None` if either is missing,
+/// or if a move verb has no place at the end.
 pub fn parse(transcript: &str) -> Option<Command> {
     let mut words = transcript
         .split_whitespace()
@@ -59,22 +68,27 @@ pub fn parse(transcript: &str) -> Option<Command> {
     let verb = loop {
         let word = words.next()?;
         if word == "go" && words.peek().is_some_and(|next| next == "to") {
-            break Verb::Focus;
+            break Some(Verb::Focus);
         }
         if word == "full" && words.next_if(|next| next == "screen").is_some() {
-            break Verb::Arrange(WindowAction::Fullscreen);
+            break Some(Verb::Arrange(WindowAction::Fullscreen));
+        }
+        if MOVE_VERBS.contains(&word.as_str()) {
+            break None;
         }
         if let Some(verb) = verb(&word) {
-            break verb;
+            break Some(verb);
         }
     };
-    if verb == Verb::Focus {
+    if verb == Some(Verb::Focus) {
         words.next_if(|word| FOCUS_LINKS.contains(&word.as_str()));
     }
-    let name = words
-        .take_while(|word| word != "and")
-        .collect::<Vec<_>>()
-        .join(" ");
+    let mut rest = words.take_while(|word| word != "and").collect::<Vec<_>>();
+    let verb = match verb {
+        Some(verb) => verb,
+        None => Verb::Arrange(take_place(&mut rest)?),
+    };
+    let name = rest.join(" ");
     if name.is_empty() {
         return None;
     }
@@ -85,6 +99,46 @@ pub fn parse(transcript: &str) -> Option<Command> {
         Object::App(name)
     };
     Some(Command { verb, object })
+}
+
+/// Removes the place from the end of `words`, along with the link before it.
+fn take_place(words: &mut Vec<String>) -> Option<WindowAction> {
+    let side = words
+        .pop_if(|word| word == "side" || word == "half")
+        .is_some();
+    let last = words.pop()?;
+    let place = if !side
+        && words
+            .pop_if(|word| word == "desktop" || word == "workspace")
+            .is_some()
+    {
+        // Whisper likely writes "two" as "to" or "too", and "four" as "for".
+        destination(match last.as_str() {
+            "to" | "too" => "2",
+            "for" => "4",
+            number => number,
+        })
+        .filter(|place| matches!(place, WindowAction::MoveToDesktop(_)))?
+    } else {
+        destination(&last).filter(|place| !matches!(place, WindowAction::MoveToDesktop(_)))?
+    };
+    words.pop_if(|word| PLACE_LINKS.contains(&word.as_str()));
+    Some(place)
+}
+
+/// A place on its own: "left", "right", or a desktop number as digits or a word.
+pub fn destination(text: &str) -> Option<WindowAction> {
+    match text {
+        "left" => Some(WindowAction::TileLeft),
+        "right" => Some(WindowAction::TileRight),
+        _ => NUMBERS
+            .iter()
+            .zip(1..)
+            .find_map(|(word, number)| (*word == text).then_some(number))
+            .or_else(|| text.parse().ok())
+            .filter(|&number| number > 0)
+            .map(WindowAction::MoveToDesktop),
+    }
 }
 
 fn verb(word: &str) -> Option<Verb> {
@@ -232,6 +286,77 @@ mod tests {
                 command(Verb::Arrange(action), "kate"),
                 "{spoken:?}"
             );
+        }
+    }
+
+    #[test]
+    fn knows_every_move_form() {
+        use WindowAction::{MoveToDesktop, TileLeft, TileRight};
+        for (spoken, action) in [
+            ("move kate to the left", TileLeft),
+            ("put kate on the right", TileRight),
+            ("send kate onto the left side", TileLeft),
+            ("snap kate right half", TileRight),
+            ("move kate left", TileLeft),
+            ("move kate to desktop two", MoveToDesktop(2)),
+            ("send kate to workspace 3", MoveToDesktop(3)),
+            ("put kate on desktop one", MoveToDesktop(1)),
+            ("move kate desktop ten", MoveToDesktop(10)),
+            ("move kate to desktop to", MoveToDesktop(2)),
+            ("move kate to desktop too", MoveToDesktop(2)),
+            ("move kate to desktop for", MoveToDesktop(4)),
+            ("move kate to the left and close spotify", TileLeft),
+        ] {
+            assert_eq!(
+                parse(spoken),
+                command(Verb::Arrange(action), "kate"),
+                "{spoken:?}"
+            );
+        }
+        assert_eq!(
+            parse("Move this window to the left."),
+            on_this(Verb::Arrange(TileLeft))
+        );
+    }
+
+    #[test]
+    fn a_move_needs_a_name_and_a_place() {
+        for transcript in [
+            "move kate",
+            "move to the left",
+            "move left",
+            "move this",
+            "move kate to",
+            "move kate to desktop",
+            "move kate to desktop zero",
+            "move kate to desktop 0",
+            "move kate to desktop left",
+            "move kate to two",
+            "move kate to side",
+            "move kate to desktop two side",
+            "move kate and put it left",
+        ] {
+            assert_eq!(parse(transcript), None, "{transcript:?}");
+        }
+    }
+
+    #[test]
+    fn a_place_after_another_verb_is_part_of_the_name() {
+        assert_eq!(
+            parse("maximize firefox to the left"),
+            command(Verb::Arrange(WindowAction::Maximize), "firefox to left")
+        );
+        assert_eq!(parse("open move"), command(Verb::Open, "move"));
+    }
+
+    #[test]
+    fn a_destination_is_a_side_or_a_desktop() {
+        assert_eq!(destination("left"), Some(WindowAction::TileLeft));
+        assert_eq!(destination("right"), Some(WindowAction::TileRight));
+        assert_eq!(destination("2"), Some(WindowAction::MoveToDesktop(2)));
+        assert_eq!(destination("two"), Some(WindowAction::MoveToDesktop(2)));
+        for text in ["0", "up", "to", "256", ""] {
+            assert_eq!(destination(text), None, "{text:?}");
         }
     }
 
