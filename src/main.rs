@@ -3,6 +3,7 @@ use std::io::{self, Write};
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::time::Instant;
 
 use anyhow::Context;
 use clap::{Parser, Subcommand};
@@ -17,7 +18,7 @@ use summon::launcher::KstartLauncher;
 use summon::notify::{DesktopNotifier, Notifier};
 use summon::stt::{self, Transcriber, WhisperTranscriber};
 use summon::vad::VadConfig;
-use summon::{audio, cli, index, ipc, prompt};
+use summon::{audio, cli, eval, index, ipc, prompt};
 
 /// Offline launcher for KDE Plasma.
 #[derive(Parser)]
@@ -66,6 +67,17 @@ enum Command {
         #[arg(long)]
         save: Option<PathBuf>,
     },
+    /// Score speech accuracy on labelled recordings, without acting
+    Eval {
+        /// Folder with WAV files and an expected.toml that labels them
+        dir: PathBuf,
+        /// Whisper model file
+        #[arg(long)]
+        model: Option<PathBuf>,
+        /// Transcribe without the app-name prompt
+        #[arg(long)]
+        no_prompt: bool,
+    },
     /// List the apps summon knows about
     List,
     /// Keep the model loaded and listen on every trigger
@@ -101,6 +113,11 @@ fn run(command: Command) -> anyhow::Result<u8> {
     let apps = index::scan(&index::default_dirs());
     let outcome = match command {
         Command::Daemon { .. } | Command::Trigger => unreachable!("handled above"),
+        Command::Eval {
+            dir,
+            model,
+            no_prompt,
+        } => return evaluate(&dir, model, no_prompt, &apps),
         Command::List => {
             return match io::stdout().write_all(cli::list(&apps).as_bytes()) {
                 // `summon list | head` closes the pipe early.
@@ -161,6 +178,59 @@ fn run(command: Command) -> anyhow::Result<u8> {
     };
     report(&outcome.message);
     Ok(outcome.code)
+}
+
+/// Transcribes each labelled recording in `dir` and prints how it scored.
+fn evaluate(
+    dir: &Path,
+    model: Option<PathBuf>,
+    no_prompt: bool,
+    apps: &[AppEntry],
+) -> anyhow::Result<u8> {
+    let config = load_config()?;
+    let model = resolve_model(model, &config)?;
+    let labels = dir.join("expected.toml");
+    let toml = std::fs::read_to_string(&labels)
+        .with_context(|| format!("cannot read {}", labels.display()))?;
+    // Bad labels and recordings fail before the slow model load.
+    let recordings = eval::parse_cases(&toml, apps, &config.aliases)?
+        .into_iter()
+        .map(|case| {
+            let samples = stt::read_wav(&dir.join(&case.file))
+                .with_context(|| format!("cannot read {}", case.file))?;
+            Ok((case, samples))
+        })
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    let transcriber = WhisperTranscriber::load(&model)?;
+    let prompt = if no_prompt {
+        String::new()
+    } else {
+        prompt::vocabulary(apps, &config.aliases)
+    };
+
+    let mut all = Vec::with_capacity(recordings.len());
+    for (case, samples) in recordings {
+        let start = Instant::now();
+        let heard = cli::hear(&samples, &transcriber, &prompt);
+        let took = start.elapsed();
+        let heard = match heard {
+            Ok(text) => text,
+            Err(outcome) if outcome.code == cli::UNRECOGNIZED => String::new(),
+            Err(outcome) => anyhow::bail!("{}: {}", case.file, outcome.message),
+        };
+        let verdict = eval::judge(&heard, case.expected.as_ref(), apps, &config.aliases);
+        let scored = eval::Scored {
+            file: case.file,
+            heard,
+            verdict,
+            took,
+        };
+        writeln!(io::stdout(), "{}", eval::line(&scored))?;
+        all.push(scored);
+    }
+    writeln!(io::stdout(), "{}", eval::summary(&all))?;
+    let passed = all.iter().all(|scored| scored.verdict == eval::Verdict::Ok);
+    Ok(if passed { cli::OK } else { cli::FAILED })
 }
 
 /// Runs one command per trigger until the process is stopped.

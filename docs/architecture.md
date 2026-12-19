@@ -16,7 +16,8 @@ Milestone 1 skips the voice front-end: `summon open <app>` / `summon close <app>
 `cli → matcher → launcher|closer` directly; `summon say <text>` runs `command` first, standing in for
 speech, and `summon transcribe <file.wav>` runs `stt` before that. `summon listen` records with `audio` and `vad`
 instead of reading a file. `summon daemon` runs the same pipeline once per `summon trigger`, with the
-model loaded once (ADR 0009); `src/main.rs` only parses arguments and wires the modules up.
+model loaded once (ADR 0009). `summon eval <dir>` runs `stt → command → matcher` on labelled recordings
+and only scores the result (ADR 0012). `src/main.rs` only parses arguments and wires the modules up.
 
 ## Modules
 
@@ -35,6 +36,7 @@ model loaded once (ADR 0009); `src/main.rs` only parses arguments and wires the 
 | `audio`    | `AudioSource` trait: default mic via cpal, downmixed and resampled to 16 kHz mono; `record` reads one utterance (ADR 0008) |
 | `vad`      | Energy-based endpointing: detect speech start, stop after trailing silence, cap the length (ADR 0008) |
 | `notify`   | `Notifier` trait: desktop notifications for results and errors |
+| `eval`     | Labels in `expected.toml`, verdict per transcript and the report; cannot act (ADR 0012) |
 | `ipc`      | The daemon's trigger socket: bind, send, wait for and discard triggers (ADR 0009) |
 
 ## Key flows

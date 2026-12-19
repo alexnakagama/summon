@@ -1,3 +1,4 @@
+Status: done 2026-12-18
 # `summon eval <dir>`: score speech accuracy on your own recordings
 **Goal:** run labelled WAV files through hear → parse → match without acting, and report hits, misses and time per file, so `base.en` vs `small.en` and the app-name prompt can be judged on a real voice.
 **ADR:** builds on 0005 (when to act), 0007 (accuracy unmeasured), 0011 (prompt); new: 0012

@@ -8,7 +8,7 @@ sudo dnf install cmake clang-devel gcc-c++ alsa-lib-devel
 ```
 
 ## Speech model
-`summon transcribe` and `summon listen` need a whisper.cpp model, downloaded once. summon never downloads it.
+`summon transcribe`, `listen` and `eval` need a whisper.cpp model, downloaded once. summon never downloads it.
 
 ```sh
 mkdir -p ~/.local/share/summon
@@ -51,6 +51,36 @@ trigger, but restart it after changing `model` or reinstalling:
 ```sh
 systemctl --user restart summon
 ```
+
+## Measuring accuracy
+`summon eval` scores labelled recordings without opening or closing anything (ADR 0012). Record your
+own commands into `models/samples/` (gitignored):
+
+```sh
+mkdir -p models/samples
+cargo run -- listen --dry-run --save models/samples/open-firefox.wav
+# silence or background noise, for "nothing should happen"
+arecord -f S16_LE -r 16000 -c 1 -d 3 models/samples/silence.wav
+```
+
+Label each file in `models/samples/expected.toml`. Every command must name one installed app, and an
+empty string means nothing should happen:
+
+```toml
+"open-firefox.wav" = "open firefox"
+"silence.wav" = ""
+```
+
+Download `small.en` the same way as `base.en`, then run both on the same files:
+
+```sh
+cargo run --release -- eval models/samples --model ~/.local/share/summon/ggml-base.en.bin
+cargo run --release -- eval models/samples --model ~/.local/share/summon/ggml-small.en.bin
+```
+
+Add `--no-prompt` to leave out the app-name prompt. Each line shows the verdict (`ok`, `WRONG`, `asks`
+or `missed`), the time, the file and what was heard, followed by a summary. The exit code is 0 only if
+every file is `ok`.
 
 ## Model test
 ```sh

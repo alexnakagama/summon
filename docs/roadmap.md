@@ -14,6 +14,7 @@
 - [x] whisper-rs with English model: `summon transcribe <file.wav>` (ADR 0007)
 - [x] Pass app names and aliases to whisper as its initial prompt (ADR 0011)
 - [x] Load the model once in the daemon
+- [x] `summon eval <dir>`: score labelled recordings without acting (ADR 0012)
 - [ ] Measure accuracy with a real voice; choose `base.en` or `small.en` (ADR 0007)
 - [x] Command parser on transcripts (`summon say "<text>"`)
 - [x] `summon daemon` + `summon trigger` over Unix socket
