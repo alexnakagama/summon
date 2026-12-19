@@ -26,10 +26,22 @@ pub enum Verb {
     Arrange(WindowAction),
 }
 
+/// Said after a close or window verb to mean the focused window, not an app.
+const THIS: &[&str] = &["this", "this window", "this one"];
+
+/// What the verb acts on.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Object {
+    /// The spoken app name, still to be matched.
+    App(String),
+    /// The window that was focused; only with [`Verb::Close`] and [`Verb::Arrange`].
+    This,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct Command {
     pub verb: Verb,
-    pub app: String,
+    pub object: Object,
 }
 
 /// The first verb and the words after it, up to "and". `None` if either is missing.
@@ -59,11 +71,20 @@ pub fn parse(transcript: &str) -> Option<Command> {
     if verb == Verb::Focus {
         words.next_if(|word| FOCUS_LINKS.contains(&word.as_str()));
     }
-    let app = words
+    let name = words
         .take_while(|word| word != "and")
         .collect::<Vec<_>>()
         .join(" ");
-    (!app.is_empty()).then_some(Command { verb, app })
+    if name.is_empty() {
+        return None;
+    }
+    let acts_on_windows = matches!(verb, Verb::Close | Verb::Arrange(_));
+    let object = if acts_on_windows && THIS.contains(&name.as_str()) {
+        Object::This
+    } else {
+        Object::App(name)
+    };
+    Some(Command { verb, object })
 }
 
 fn verb(word: &str) -> Option<Verb> {
@@ -93,8 +114,55 @@ mod tests {
     fn command(verb: Verb, app: &str) -> Option<Command> {
         Some(Command {
             verb,
-            app: app.into(),
+            object: Object::App(app.into()),
         })
+    }
+
+    fn on_this(verb: Verb) -> Option<Command> {
+        Some(Command {
+            verb,
+            object: Object::This,
+        })
+    }
+
+    #[test]
+    fn this_means_the_focused_window() {
+        for spoken in [
+            "this",
+            "this window",
+            "this one",
+            "this app",
+            "the this, please",
+        ] {
+            assert_eq!(
+                parse(&format!("close {spoken}")),
+                on_this(Verb::Close),
+                "{spoken:?}"
+            );
+        }
+        for (spoken, action) in [
+            ("minimize", WindowAction::Minimize),
+            ("maximize", WindowAction::Maximize),
+            ("full screen", WindowAction::Fullscreen),
+            ("restore", WindowAction::Restore),
+        ] {
+            assert_eq!(
+                parse(&format!("{spoken} this")),
+                on_this(Verb::Arrange(action)),
+                "{spoken:?}"
+            );
+        }
+        assert_eq!(parse("Close this and open kate"), on_this(Verb::Close));
+    }
+
+    #[test]
+    fn a_longer_name_or_another_verb_is_an_app() {
+        assert_eq!(parse("open this"), command(Verb::Open, "this"));
+        assert_eq!(parse("switch to this"), command(Verb::Focus, "this"));
+        assert_eq!(
+            parse("close this editor"),
+            command(Verb::Close, "this editor")
+        );
     }
 
     #[test]

@@ -25,3 +25,4 @@
 - [x] Confirmation for ambiguous closes (and opens): clickable choices (ADR 0010)
 - [x] Switch to a running app: `summon focus <app>` / "switch to firefox" (ADR 0013)
 - [x] Window control: minimize, maximize, full screen, restore (ADR 0014)
+- [x] Act on the focused window: "close this", "maximize this" (ADR 0015)

@@ -15,11 +15,22 @@ pub enum CloseError {
     Unavailable(String),
     #[error("KWin did not answer within {0:?}")]
     NoReply(Duration),
+    #[error("unexpected reply from KWin: {0:?}")]
+    BadReply(String),
+}
+
+/// The windows a KWin script acts on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Target<'a> {
+    /// Every window of the app with this desktop id.
+    App(&'a str),
+    /// The one window with this KWin id.
+    Window(&'a str),
 }
 
 pub trait WindowCloser {
-    /// Asks every window of the app to close and returns how many were asked.
-    fn close_windows(&self, id: &str) -> Result<u32, CloseError>;
+    /// Asks every targeted window to close and returns how many were asked.
+    fn close_windows(&self, target: Target) -> Result<u32, CloseError>;
 }
 
 pub trait UnitKiller {

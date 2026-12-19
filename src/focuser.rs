@@ -47,7 +47,7 @@ mod tests {
         assert!(script.contains(r#"const target = "a\u0022b";"#));
         assert!(script.contains("workspace.stackingOrder"));
         assert!(script.contains("workspace.activeWindow = found;"));
-        assert!(script.contains(r#""Report", found === null ? 0 : 1);"#));
+        assert!(script.contains(r#""Report", String(found === null ? 0 : 1));"#));
         assert!(!script.contains("closeWindow"));
     }
 

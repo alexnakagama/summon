@@ -1,8 +1,8 @@
 //! Minimizes, maximizes, fullscreens or restores an app's windows with a one-shot
 //! KWin script (ADR 0003).
 
-use crate::closer::CloseError;
-use crate::closer::kwin::{js_string, report, run_script};
+use crate::closer::kwin::{report, run_script, target_js};
+use crate::closer::{CloseError, Target};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WindowAction {
@@ -15,22 +15,23 @@ pub enum WindowAction {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Arranged {
     Done,
-    /// The app has no window.
+    /// There is no targeted window.
     NotRunning,
-    /// The app's window does not allow the action.
+    /// The window does not allow the action.
     Unsupported,
 }
 
 pub trait WindowArranger {
-    /// `Minimize` acts on all the app's windows, the others on its topmost one.
-    fn arrange(&self, id: &str, action: WindowAction) -> Result<Arranged, CloseError>;
+    /// `Minimize` acts on all the targeted windows, the others on the topmost one.
+    fn arrange(&self, target: Target, action: WindowAction) -> Result<Arranged, CloseError>;
 }
 
 #[derive(Debug, Default)]
 pub struct KwinArranger;
 
 /// The script reports 1 when done, 0 without a window and -1 when unsupported.
-fn script(id: &str, action: WindowAction) -> String {
+fn script(target: Target, action: WindowAction) -> String {
+    let (value, property) = target_js(target);
     let body = match action {
         // Every window, or minimizing the topmost would only reveal the next one.
         WindowAction::Minimize => {
@@ -79,21 +80,21 @@ fn script(id: &str, action: WindowAction) -> String {
     format!(
         r#"const target = {target};
 const windows = workspace.stackingOrder.filter(
-    (window) => window.desktopFileName === target && window.normalWindow
+    (window) => {property} === target && window.normalWindow
 );
 const top = windows[windows.length - 1];
 let result = 0;
 {body}
 {report}
 "#,
-        target = js_string(id),
+        target = value,
         report = report("result")
     )
 }
 
 impl WindowArranger for KwinArranger {
-    fn arrange(&self, id: &str, action: WindowAction) -> Result<Arranged, CloseError> {
-        Ok(match run_script("arrange", &script(id, action))? {
+    fn arrange(&self, target: Target, action: WindowAction) -> Result<Arranged, CloseError> {
+        Ok(match run_script("arrange", &script(target, action))? {
             0 => Arranged::NotRunning,
             count if count > 0 => Arranged::Done,
             _ => Arranged::Unsupported,
@@ -115,17 +116,24 @@ mod tests {
     #[test]
     fn every_script_targets_the_escaped_id_reports_and_never_closes() {
         for action in ACTIONS {
-            let script = script("a\"b", action);
+            let script = script(Target::App("a\"b"), action);
             assert!(script.contains(r#"const target = "a\u0022b";"#));
             assert!(script.contains("workspace.stackingOrder"));
-            assert!(script.contains(r#""Report", result);"#));
+            assert!(script.contains(r#""Report", String(result));"#));
             assert!(!script.contains("closeWindow"));
         }
     }
 
     #[test]
+    fn a_window_target_is_compared_by_id() {
+        let script = script(Target::Window("x"), WindowAction::Minimize);
+        assert!(script.contains("String(window.internalId) === target && window.normalWindow"));
+        assert!(!script.contains("desktopFileName"));
+    }
+
+    #[test]
     fn minimize_acts_on_every_window() {
-        let script = script("x", WindowAction::Minimize);
+        let script = script(Target::App("x"), WindowAction::Minimize);
         assert!(script.contains("for (const window of windows)"));
         assert!(script.contains("window.minimizable"));
         assert!(script.contains("window.minimized = true;"));
@@ -134,12 +142,12 @@ mod tests {
 
     #[test]
     fn maximize_and_fullscreen_check_and_activate_the_topmost() {
-        let maximize = script("x", WindowAction::Maximize);
+        let maximize = script(Target::App("x"), WindowAction::Maximize);
         assert!(maximize.contains("top.maximizable"));
         assert!(maximize.contains("top.setMaximize(true, true);"));
         assert!(maximize.contains("workspace.activeWindow = top;"));
 
-        let fullscreen = script("x", WindowAction::Fullscreen);
+        let fullscreen = script(Target::App("x"), WindowAction::Fullscreen);
         assert!(fullscreen.contains("top.fullScreenable"));
         assert!(fullscreen.contains("top.fullScreen = true;"));
         assert!(fullscreen.contains("workspace.activeWindow = top;"));
@@ -147,7 +155,7 @@ mod tests {
 
     #[test]
     fn restore_undoes_all_three() {
-        let script = script("x", WindowAction::Restore);
+        let script = script(Target::App("x"), WindowAction::Restore);
         assert!(script.contains("top.fullScreen = false;"));
         assert!(script.contains("top.setMaximize(false, false);"));
         assert!(script.contains("top.minimized = false;"));
@@ -158,7 +166,9 @@ mod tests {
     #[ignore = "moves a real KCalc window"]
     fn manual_arrange_kcalc() {
         for action in ACTIONS {
-            let arranged = KwinArranger.arrange("org.kde.kcalc", action).unwrap();
+            let arranged = KwinArranger
+                .arrange(Target::App("org.kde.kcalc"), action)
+                .unwrap();
             assert_eq!(arranged, Arranged::Done, "{action:?}");
             std::thread::sleep(std::time::Duration::from_secs(1));
         }

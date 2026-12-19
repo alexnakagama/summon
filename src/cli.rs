@@ -2,10 +2,11 @@
 
 use std::collections::BTreeMap;
 
+use crate::active::ActiveWindow;
 use crate::arranger::{Arranged, WindowAction, WindowArranger};
 use crate::chooser::Chooser;
-use crate::closer::{CloseError, UnitKiller, WindowCloser};
-use crate::command::{self, Verb};
+use crate::closer::{CloseError, Target, UnitKiller, WindowCloser};
+use crate::command::{self, Object, Verb};
 use crate::focuser::WindowFocuser;
 use crate::index::AppEntry;
 use crate::launcher::Launcher;
@@ -71,7 +72,7 @@ pub fn close(
 
 fn close_app(app: &AppEntry, windows: &dyn WindowCloser, units: &dyn UnitKiller) -> Outcome {
     let name = &app.name;
-    let unavailable = match windows.close_windows(&app.id) {
+    let unavailable = match windows.close_windows(Target::App(&app.id)) {
         Ok(0) => None,
         Ok(count) => {
             let plural = if count == 1 { "" } else { "s" };
@@ -124,7 +125,16 @@ pub fn arrange(
 }
 
 fn arrange_app(app: &AppEntry, action: WindowAction, arranger: &dyn WindowArranger) -> Outcome {
-    let name = &app.name;
+    arrange_target(&app.name, Target::App(&app.id), action, arranger)
+}
+
+/// `name` is what the messages call `target`.
+fn arrange_target(
+    name: &str,
+    target: Target,
+    action: WindowAction,
+    arranger: &dyn WindowArranger,
+) -> Outcome {
     let (verb, doing, done) = match action {
         WindowAction::Minimize => ("minimize", format!("Minimizing {name}"), "minimized"),
         WindowAction::Maximize => ("maximize", format!("Maximizing {name}"), "maximized"),
@@ -135,15 +145,55 @@ fn arrange_app(app: &AppEntry, action: WindowAction, arranger: &dyn WindowArrang
         ),
         WindowAction::Restore => ("restore", format!("Restoring {name}"), "restored"),
     };
-    match arranger.arrange(&app.id, action) {
+    match arranger.arrange(target, action) {
         Ok(Arranged::Done) => Outcome::new(OK, doing),
-        Ok(Arranged::NotRunning) => Outcome::new(FAILED, format!("{name} is not running")),
+        Ok(Arranged::NotRunning) => {
+            let gone = match target {
+                Target::App(_) => "is not running",
+                Target::Window(_) => "is no longer open",
+            };
+            Outcome::new(FAILED, format!("{name} {gone}"))
+        }
         Ok(Arranged::Unsupported) => Outcome::new(FAILED, format!("{name} can't be {done}")),
         Err(error) => Outcome::new(FAILED, format!("Cannot {verb} {name}: {error}")),
     }
 }
 
+/// Runs `verb` on the window that had focus. Never sends SIGTERM and never asks.
+fn act_on_this(
+    verb: Verb,
+    this: Result<Option<ActiveWindow>, CloseError>,
+    apps: &[AppEntry],
+    windows: &dyn WindowCloser,
+    arranger: &dyn WindowArranger,
+) -> Outcome {
+    let no_window = || Outcome::new(FAILED, "No window to act on");
+    let active = match this {
+        Ok(Some(active)) => active,
+        Ok(None) => return no_window(),
+        Err(error) => {
+            return Outcome::new(FAILED, format!("Cannot find the focused window: {error}"));
+        }
+    };
+    let name = apps
+        .iter()
+        .find(|app| app.id == active.app_id)
+        .map_or("this window", |app| &app.name);
+    let target = Target::Window(&active.window);
+    match verb {
+        Verb::Close => match windows.close_windows(target) {
+            Ok(0) => Outcome::new(FAILED, format!("{name} is no longer open")),
+            Ok(_) => Outcome::new(OK, format!("Closing {name}")),
+            Err(error) => Outcome::new(FAILED, format!("Cannot close {name}: {error}")),
+        },
+        Verb::Arrange(action) => arrange_target(name, target, action, arranger),
+        // `command::parse` never pairs these with `Object::This`.
+        Verb::Open | Verb::Focus => no_window(),
+    }
+}
+
 /// Parses a speech transcript and runs the command in it, if there is one.
+/// `this` is the window that had focus, used only when the command says "this".
 /// When the app name is ambiguous, `chooser` is asked which one was meant.
 #[expect(
     clippy::too_many_arguments,
@@ -159,6 +209,7 @@ pub fn say(
     focuser: &dyn WindowFocuser,
     arranger: &dyn WindowArranger,
     chooser: &dyn Chooser,
+    this: Result<Option<ActiveWindow>, CloseError>,
 ) -> Outcome {
     let Some(command) = command::parse(transcript) else {
         return Outcome::new(
@@ -166,7 +217,11 @@ pub fn say(
             format!("Didn't catch a command in \"{transcript}\""),
         );
     };
-    let app = match resolve(&command.app, apps, aliases) {
+    let query = match &command.object {
+        Object::App(query) => query,
+        Object::This => return act_on_this(command.verb, this, apps, windows, arranger),
+    };
+    let app = match resolve(query, apps, aliases) {
         Ok(app) => app,
         Err(Unresolved {
             outcome,
@@ -184,7 +239,7 @@ pub fn say(
                 Verb::Arrange(WindowAction::Fullscreen) => "Full screen",
                 Verb::Arrange(WindowAction::Restore) => "Restore",
             };
-            let question = format!("{verb} which app for \"{}\"?", command.app);
+            let question = format!("{verb} which app for \"{query}\"?");
             let picked = chooser.choose(&question, &candidates);
             match picked.and_then(|index| candidates.get(index)) {
                 Some(app) => app,
@@ -332,7 +387,7 @@ mod tests {
     struct FakeWindows(Cell<Option<Result<u32, CloseError>>>);
 
     impl WindowCloser for FakeWindows {
-        fn close_windows(&self, _: &str) -> Result<u32, CloseError> {
+        fn close_windows(&self, _: Target) -> Result<u32, CloseError> {
             self.0.take().expect("called once")
         }
     }
@@ -387,7 +442,8 @@ mod tests {
     }
 
     impl WindowArranger for FakeArranger {
-        fn arrange(&self, id: &str, action: WindowAction) -> Result<Arranged, CloseError> {
+        fn arrange(&self, target: Target, action: WindowAction) -> Result<Arranged, CloseError> {
+            let (Target::App(id) | Target::Window(id)) = target;
             self.arranged.borrow_mut().push((id.to_owned(), action));
             Ok(self.answer)
         }
@@ -396,7 +452,7 @@ mod tests {
     struct BrokenArranger;
 
     impl WindowArranger for BrokenArranger {
-        fn arrange(&self, _: &str, _: WindowAction) -> Result<Arranged, CloseError> {
+        fn arrange(&self, _: Target, _: WindowAction) -> Result<Arranged, CloseError> {
             Err(unavailable())
         }
     }
@@ -462,6 +518,7 @@ mod tests {
             &FakeFocuser::default(),
             &FakeArranger::new(Arranged::Done),
             &FakeChooser::default(),
+            Ok(None),
         );
         (outcome, launcher.0.into_inner())
     }
@@ -495,7 +552,8 @@ mod tests {
     struct RecordingWindows(RefCell<Vec<String>>);
 
     impl WindowCloser for RecordingWindows {
-        fn close_windows(&self, id: &str) -> Result<u32, CloseError> {
+        fn close_windows(&self, target: Target) -> Result<u32, CloseError> {
+            let (Target::App(id) | Target::Window(id)) = target;
             self.0.borrow_mut().push(id.to_owned());
             Ok(1)
         }
@@ -506,6 +564,19 @@ mod tests {
     }
 
     fn say_focusing(transcript: &str, pick: Option<&'static str>, running: bool) -> Said {
+        say_recording(transcript, pick, running, Ok(None))
+    }
+
+    fn say_this(transcript: &str, this: Result<Option<ActiveWindow>, CloseError>) -> Said {
+        say_recording(transcript, None, true, this)
+    }
+
+    fn say_recording(
+        transcript: &str,
+        pick: Option<&'static str>,
+        running: bool,
+        this: Result<Option<ActiveWindow>, CloseError>,
+    ) -> Said {
         let answer = if running {
             Arranged::Done
         } else {
@@ -536,6 +607,7 @@ mod tests {
             &focuser,
             &arranger,
             &chooser,
+            this,
         );
         assert_eq!(units.calls.get(), 0);
         Said {
@@ -546,6 +618,74 @@ mod tests {
             arranged: arranger.arranged.into_inner(),
             questions: chooser.questions.into_inner(),
         }
+    }
+
+    fn focused(app_id: &str) -> Result<Option<ActiveWindow>, CloseError> {
+        Ok(Some(ActiveWindow {
+            window: "{1}".into(),
+            app_id: app_id.into(),
+        }))
+    }
+
+    #[test]
+    fn say_closes_only_the_focused_window() {
+        let said = say_this("close this", focused("org.kde.kcalc"));
+        assert_eq!(said.outcome, Outcome::new(OK, "Closing KCalc"));
+        assert_eq!(said.closed, ["{1}"]);
+        assert!(said.arranged.is_empty());
+        assert!(said.questions.is_empty());
+    }
+
+    #[test]
+    fn say_arranges_the_focused_window() {
+        let said = say_this("maximize this window", focused(""));
+        assert_eq!(said.outcome, Outcome::new(OK, "Maximizing this window"));
+        assert_eq!(said.arranged, [("{1}".to_owned(), WindowAction::Maximize)]);
+        assert!(said.closed.is_empty());
+    }
+
+    #[test]
+    fn say_refuses_this_without_a_window() {
+        for transcript in ["close this", "minimize this"] {
+            let none = say_this(transcript, Ok(None));
+            assert_eq!(none.outcome, Outcome::new(FAILED, "No window to act on"));
+            let broken = say_this(transcript, Err(unavailable()));
+            assert_eq!(broken.outcome.code, FAILED);
+            assert!(broken.outcome.message.contains("focused window"));
+            for said in [none, broken] {
+                assert!(said.closed.is_empty());
+                assert!(said.arranged.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn a_failed_capture_leaves_named_commands_working() {
+        let said = say_this("close kcalc", Err(unavailable()));
+        assert_eq!(said.closed, ["org.kde.kcalc"]);
+        assert_eq!(said.outcome.code, OK);
+    }
+
+    #[test]
+    fn a_vanished_window_is_reported_without_sigterm() {
+        let units = FakeUnits {
+            running: 1,
+            calls: Cell::new(0),
+        };
+        let outcome = say(
+            "close this",
+            &apps(),
+            &BTreeMap::new(),
+            &FakeLauncher::default(),
+            &FakeWindows(Cell::new(Some(Ok(0)))),
+            &units,
+            &FakeFocuser::default(),
+            &FakeArranger::new(Arranged::Done),
+            &FakeChooser::default(),
+            focused("org.kde.kcalc"),
+        );
+        assert_eq!(outcome, Outcome::new(FAILED, "KCalc is no longer open"));
+        assert_eq!(units.calls.get(), 0);
     }
 
     #[test]

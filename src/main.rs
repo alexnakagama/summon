@@ -1,16 +1,20 @@
 use std::convert::Infallible;
 use std::io::{self, Write};
 use std::os::unix::net::UnixListener;
+use std::panic::resume_unwind;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::thread;
 use std::time::Instant;
 
 use anyhow::Context;
 use clap::{Parser, Subcommand};
 use notify_rust::{Hint, Notification, Timeout};
+use summon::active::{self, ActiveWindow};
 use summon::arranger::{KwinArranger, WindowAction};
 use summon::audio::MicSource;
 use summon::chooser::NotificationChooser;
+use summon::closer::CloseError;
 use summon::closer::kwin::KwinCloser;
 use summon::closer::units::SystemdKiller;
 use summon::config::{self, Config};
@@ -172,7 +176,10 @@ fn run(command: Command) -> anyhow::Result<u8> {
         Command::Maximize { app } => arrange(&app, &apps, WindowAction::Maximize)?,
         Command::Fullscreen { app } => arrange(&app, &apps, WindowAction::Fullscreen)?,
         Command::Restore { app } => arrange(&app, &apps, WindowAction::Restore)?,
-        Command::Say { text } => say(&text.join(" "), &apps, &load_config()?),
+        Command::Say { text } => {
+            let config = load_config()?;
+            say(&text.join(" "), &apps, &config, active::capture())
+        }
         Command::Transcribe {
             wav,
             model,
@@ -190,7 +197,7 @@ fn run(command: Command) -> anyhow::Result<u8> {
                     if dry_run {
                         return Ok(cli::OK);
                     }
-                    say(&text, &apps, &config)
+                    say(&text, &apps, &config, active::capture())
                 }
                 Err(outcome) => outcome,
             }
@@ -327,6 +334,8 @@ fn listen_once(
     save: Option<&Path>,
     cue: impl FnOnce(),
 ) -> anyhow::Result<Option<cli::Outcome>> {
+    // Now, as focus can move while the user talks. On a thread, so the mic isn't delayed.
+    let capture = thread::spawn(active::capture);
     let mut mic = MicSource::open_default()?;
     cue();
     let (samples, end) = audio::record(&mut mic, VadConfig::default())?;
@@ -344,7 +353,8 @@ fn listen_once(
             if dry_run {
                 return Ok(None);
             }
-            say(&text, apps, config)
+            let this = capture.join().unwrap_or_else(|panic| resume_unwind(panic));
+            say(&text, apps, config, this)
         }
         Err(outcome) => outcome,
     };
@@ -365,7 +375,12 @@ fn arrange(
     ))
 }
 
-fn say(transcript: &str, apps: &[AppEntry], config: &Config) -> cli::Outcome {
+fn say(
+    transcript: &str,
+    apps: &[AppEntry],
+    config: &Config,
+    this: Result<Option<ActiveWindow>, CloseError>,
+) -> cli::Outcome {
     cli::say(
         transcript,
         apps,
@@ -376,6 +391,7 @@ fn say(transcript: &str, apps: &[AppEntry], config: &Config) -> cli::Outcome {
         &KwinFocuser,
         &KwinArranger,
         &NotificationChooser,
+        this,
     )
 }
 

@@ -4,11 +4,14 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use crate::command::{self, Verb};
+use crate::command::{self, Command, Object, Verb};
 use crate::index::AppEntry;
 use crate::matcher::{self, Match};
 
-/// What summon would do: a verb on one app.
+/// The id scored for "this", which names no app.
+const THIS_WINDOW: &str = "this window";
+
+/// What summon would do: a verb on one app or the focused window.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Action {
     pub verb: Verb,
@@ -74,15 +77,11 @@ pub fn parse_cases(
                     expected: None,
                 });
             }
-            let action = command::parse(&label).and_then(|command| {
-                match matcher::best(&command.app, apps, aliases) {
-                    Match::Confident(id) => Some(Action {
-                        verb: command.verb,
-                        id,
-                    }),
-                    Match::Ambiguous(_) | Match::None => None,
-                }
-            });
+            let action =
+                command::parse(&label).and_then(|command| match target(command, apps, aliases) {
+                    (verb, Match::Confident(id)) => Some(Action { verb, id }),
+                    (_, Match::Ambiguous(_) | Match::None) => None,
+                });
             match action {
                 Some(action) => Ok(Case {
                     file,
@@ -109,21 +108,31 @@ pub fn judge(
     let Some(command) = command::parse(transcript) else {
         return nothing;
     };
-    match matcher::best(&command.app, apps, aliases) {
-        Match::Confident(id) => {
-            let action = Action {
-                verb: command.verb,
-                id,
-            };
+    match target(command, apps, aliases) {
+        (verb, Match::Confident(id)) => {
+            let action = Action { verb, id };
             if expected == Some(&action) {
                 Verdict::Ok
             } else {
                 Verdict::Wrong
             }
         }
-        Match::Ambiguous(_) => Verdict::Asks,
-        Match::None => nothing,
+        (_, Match::Ambiguous(_)) => Verdict::Asks,
+        (_, Match::None) => nothing,
     }
+}
+
+/// The verb of `command` and what its object names.
+fn target(
+    command: Command,
+    apps: &[AppEntry],
+    aliases: &BTreeMap<String, String>,
+) -> (Verb, Match) {
+    let found = match command.object {
+        Object::App(name) => matcher::best(&name, apps, aliases),
+        Object::This => Match::Confident(THIS_WINDOW.into()),
+    };
+    (command.verb, found)
 }
 
 /// `verdict<TAB>ms<TAB>file<TAB>"heard"`.
@@ -250,6 +259,16 @@ mod tests {
         }
         assert_eq!(verdict("open firefox", None), Verdict::Wrong);
         assert_eq!(verdict("open fire", None), Verdict::Asks);
+    }
+
+    #[test]
+    fn this_is_scored_as_the_focused_window() {
+        let close_this = || action(Verb::Close, "this window");
+        let labelled = cases("\"a.wav\" = \"close this window\"").unwrap();
+        assert_eq!(labelled[0].expected, close_this());
+        assert_eq!(verdict("Close this.", close_this()), Verdict::Ok);
+        assert_eq!(verdict("close kcalc", close_this()), Verdict::Wrong);
+        assert_eq!(verdict("close this", None), Verdict::Wrong);
     }
 
     fn scored(verdict: Verdict, ms: u64) -> Scored {

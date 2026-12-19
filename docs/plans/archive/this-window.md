@@ -1,3 +1,4 @@
+Status: done 2026-12-19
 # "This window" commands
 **Goal:** "close this", "minimize this", "maximize this", "full screen this" and "restore this" act on the window that was focused when the user triggered summon, by voice or `summon say`.
 **ADR:** builds on 0003 (KWin script), 0005, 0006, 0013, 0014; new: 0015

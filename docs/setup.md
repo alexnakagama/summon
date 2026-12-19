@@ -30,6 +30,9 @@ It records from the default microphone (on Fedora, ALSA goes through PipeWire), 
 `wpctl status` lists one under Sources. Wait for "Listening…", then speak. Recording stops after
 0.8 s of silence or at 6 s, and gives up if nothing is said within 4 s (exit code 5).
 
+"close this", "minimize this", "maximize this", "full screen this" and "restore this" act on the window
+that had focus when recording started. With `summon say` from a terminal, that is the terminal.
+
 ## Daemon and shortcut
 `summon daemon` keeps the model loaded, and `summon trigger` makes it record one command. Run the
 daemon as a systemd user service. From the repository:
@@ -63,12 +66,13 @@ cargo run -- listen --dry-run --save models/samples/open-firefox.wav
 arecord -f S16_LE -r 16000 -c 1 -d 3 models/samples/silence.wav
 ```
 
-Label each file in `models/samples/expected.toml`. Every command must name one installed app, and an
-empty string means nothing should happen:
+Label each file in `models/samples/expected.toml`. Every command must name one installed app or say
+"this", and an empty string means nothing should happen:
 
 ```toml
 "open-firefox.wav" = "open firefox"
 "switch-firefox.wav" = "switch to firefox"
+"close-this.wav" = "close this"
 "silence.wav" = ""
 ```
 
