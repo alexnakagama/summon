@@ -7,6 +7,7 @@ pub mod closer;
 pub mod command;
 pub mod config;
 pub mod eval;
+pub mod focuser;
 pub mod index;
 pub mod ipc;
 pub mod launcher;

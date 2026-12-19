@@ -53,7 +53,7 @@ systemctl --user restart summon
 ```
 
 ## Measuring accuracy
-`summon eval` scores labelled recordings without opening or closing anything (ADR 0012). Record your
+`summon eval` scores labelled recordings without opening, closing or focusing anything (ADR 0012). Record your
 own commands into `models/samples/` (gitignored):
 
 ```sh
@@ -68,6 +68,7 @@ empty string means nothing should happen:
 
 ```toml
 "open-firefox.wav" = "open firefox"
+"switch-firefox.wav" = "switch to firefox"
 "silence.wav" = ""
 ```
 

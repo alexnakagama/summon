@@ -23,3 +23,4 @@
 
 ## Later (maybe)
 - [x] Confirmation for ambiguous closes (and opens): clickable choices (ADR 0010)
+- [x] Switch to a running app: `summon focus <app>` / "switch to firefox" (ADR 0013)

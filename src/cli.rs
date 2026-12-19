@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use crate::chooser::Chooser;
 use crate::closer::{CloseError, UnitKiller, WindowCloser};
 use crate::command::{self, Verb};
+use crate::focuser::WindowFocuser;
 use crate::index::AppEntry;
 use crate::launcher::Launcher;
 use crate::matcher::{self, Match};
@@ -87,8 +88,33 @@ fn close_app(app: &AppEntry, windows: &dyn WindowCloser, units: &dyn UnitKiller)
     }
 }
 
+pub fn focus(
+    query: &str,
+    apps: &[AppEntry],
+    aliases: &BTreeMap<String, String>,
+    focuser: &dyn WindowFocuser,
+) -> Outcome {
+    match resolve(query, apps, aliases) {
+        Ok(app) => focus_app(app, focuser),
+        Err(unresolved) => unresolved.outcome,
+    }
+}
+
+fn focus_app(app: &AppEntry, focuser: &dyn WindowFocuser) -> Outcome {
+    let name = &app.name;
+    match focuser.focus_window(&app.id) {
+        Ok(true) => Outcome::new(OK, format!("Switching to {name}")),
+        Ok(false) => Outcome::new(FAILED, format!("{name} is not running")),
+        Err(error) => Outcome::new(FAILED, format!("Cannot switch to {name}: {error}")),
+    }
+}
+
 /// Parses a speech transcript and runs the command in it, if there is one.
 /// When the app name is ambiguous, `chooser` is asked which one was meant.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one per side effect, faked in tests"
+)]
 pub fn say(
     transcript: &str,
     apps: &[AppEntry],
@@ -96,6 +122,7 @@ pub fn say(
     launcher: &dyn Launcher,
     windows: &dyn WindowCloser,
     units: &dyn UnitKiller,
+    focuser: &dyn WindowFocuser,
     chooser: &dyn Chooser,
 ) -> Outcome {
     let Some(command) = command::parse(transcript) else {
@@ -116,6 +143,7 @@ pub fn say(
             let verb = match command.verb {
                 Verb::Open => "Open",
                 Verb::Close => "Close",
+                Verb::Focus => "Switch to",
             };
             let question = format!("{verb} which app for \"{}\"?", command.app);
             let picked = chooser.choose(&question, &candidates);
@@ -128,6 +156,7 @@ pub fn say(
     match command.verb {
         Verb::Open => open_app(app, launcher),
         Verb::Close => close_app(app, windows, units),
+        Verb::Focus => focus_app(app, focuser),
     }
 }
 
@@ -280,6 +309,28 @@ mod tests {
         }
     }
 
+    /// Records the ids asked for and answers that they are `running`.
+    #[derive(Default)]
+    struct FakeFocuser {
+        running: bool,
+        focused: RefCell<Vec<String>>,
+    }
+
+    impl WindowFocuser for FakeFocuser {
+        fn focus_window(&self, id: &str) -> Result<bool, CloseError> {
+            self.focused.borrow_mut().push(id.to_owned());
+            Ok(self.running)
+        }
+    }
+
+    struct BrokenFocuser;
+
+    impl WindowFocuser for BrokenFocuser {
+        fn focus_window(&self, _: &str) -> Result<bool, CloseError> {
+            Err(unavailable())
+        }
+    }
+
     /// Returns the exit code and how often the SIGTERM fallback ran.
     fn close_with(windows: Result<u32, CloseError>, running: u32) -> (u8, u32) {
         let units = FakeUnits {
@@ -338,6 +389,7 @@ mod tests {
             &launcher,
             windows,
             &units,
+            &FakeFocuser::default(),
             &FakeChooser::default(),
         );
         (outcome, launcher.0.into_inner())
@@ -358,11 +410,12 @@ mod tests {
     }
 
     /// What `say` did: the outcome, the launched ids, the ids whose windows were
-    /// closed and the questions asked.
+    /// closed, the ids focused and the questions asked.
     struct Said {
         outcome: Outcome,
         launched: Vec<String>,
         closed: Vec<String>,
+        focused: Vec<String>,
         questions: Vec<String>,
     }
 
@@ -377,11 +430,19 @@ mod tests {
     }
 
     fn say_choosing(transcript: &str, pick: Option<&'static str>) -> Said {
+        say_focusing(transcript, pick, true)
+    }
+
+    fn say_focusing(transcript: &str, pick: Option<&'static str>, running: bool) -> Said {
         let launcher = FakeLauncher::default();
         let windows = RecordingWindows::default();
         let units = FakeUnits {
             running: 0,
             calls: Cell::new(0),
+        };
+        let focuser = FakeFocuser {
+            running,
+            ..FakeFocuser::default()
         };
         let chooser = FakeChooser {
             pick,
@@ -394,6 +455,7 @@ mod tests {
             &launcher,
             &windows,
             &units,
+            &focuser,
             &chooser,
         );
         assert_eq!(units.calls.get(), 0);
@@ -401,6 +463,7 @@ mod tests {
             outcome,
             launched: launcher.0.into_inner(),
             closed: windows.0.into_inner(),
+            focused: focuser.focused.into_inner(),
             questions: chooser.questions.into_inner(),
         }
     }
@@ -427,13 +490,53 @@ mod tests {
     }
 
     #[test]
+    fn say_focuses_the_picked_app() {
+        let said = say_choosing("switch to fire", Some("b.fire"));
+        assert_eq!(said.outcome, Outcome::new(OK, "Switching to Firefox"));
+        assert_eq!(said.focused, ["b.fire"]);
+        assert!(said.launched.is_empty());
+        assert!(said.closed.is_empty());
+        assert_eq!(said.questions, ["Switch to which app for \"fire\"?"]);
+    }
+
+    #[test]
+    fn focusing_a_stopped_app_launches_and_closes_nothing() {
+        let said = say_focusing("switch to kcalc", None, false);
+        assert_eq!(said.outcome, Outcome::new(FAILED, "KCalc is not running"));
+        assert_eq!(said.focused, ["org.kde.kcalc"]);
+        assert!(said.launched.is_empty());
+        assert!(said.closed.is_empty());
+    }
+
+    #[test]
+    fn unclear_names_focus_nothing() {
+        let focuser = FakeFocuser::default();
+        let outcome = focus("fire", &apps(), &BTreeMap::new(), &focuser);
+        assert_eq!(outcome.code, AMBIGUOUS);
+        let outcome = focus("zzz", &apps(), &BTreeMap::new(), &focuser);
+        assert_eq!(outcome.code, NO_MATCH);
+        assert!(focuser.focused.borrow().is_empty());
+    }
+
+    #[test]
+    fn reports_a_failed_focus() {
+        let outcome = focus_app(&apps()[0], &BrokenFocuser);
+        assert_eq!(outcome.code, FAILED);
+        assert_eq!(
+            outcome.message,
+            format!("Cannot switch to KCalc: {}", unavailable())
+        );
+    }
+
+    #[test]
     fn say_does_nothing_without_a_pick() {
-        for transcript in ["open fire", "close fire"] {
+        for transcript in ["open fire", "close fire", "switch to fire"] {
             let said = say_choosing(transcript, None);
             assert_eq!(said.outcome.code, AMBIGUOUS);
             assert!(said.outcome.message.contains("Firefox (b.fire)"));
             assert!(said.launched.is_empty());
             assert!(said.closed.is_empty());
+            assert!(said.focused.is_empty());
         }
     }
 

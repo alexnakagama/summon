@@ -1,3 +1,4 @@
+Status: done 2026-12-18
 # `summon focus <app>` / "switch to firefox"
 **Goal:** bring the most recently used window of a running app to the front, by voice (`say`, `listen`, daemon) or typed. It never launches or closes anything.
 **ADR:** builds on 0003 (KWin script), 0005 (when to act), 0006 (transcripts), 0010 (choices); new: 0013

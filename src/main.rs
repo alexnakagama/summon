@@ -13,6 +13,7 @@ use summon::chooser::NotificationChooser;
 use summon::closer::kwin::KwinCloser;
 use summon::closer::units::SystemdKiller;
 use summon::config::{self, Config};
+use summon::focuser::KwinFocuser;
 use summon::index::AppEntry;
 use summon::launcher::KstartLauncher;
 use summon::notify::{DesktopNotifier, Notifier};
@@ -37,6 +38,11 @@ enum Command {
     },
     /// Close an app's windows
     Close {
+        #[arg(required = true)]
+        app: Vec<String>,
+    },
+    /// Switch to an app's window
+    Focus {
         #[arg(required = true)]
         app: Vec<String>,
     },
@@ -138,6 +144,9 @@ fn run(command: Command) -> anyhow::Result<u8> {
             &KwinCloser,
             &SystemdKiller,
         ),
+        Command::Focus { app } => {
+            cli::focus(&app.join(" "), &apps, &load_config()?.aliases, &KwinFocuser)
+        }
         Command::Say { text } => say(&text.join(" "), &apps, &load_config()?),
         Command::Transcribe {
             wav,
@@ -325,6 +334,7 @@ fn say(transcript: &str, apps: &[AppEntry], config: &Config) -> cli::Outcome {
         &KstartLauncher::default(),
         &KwinCloser,
         &SystemdKiller,
+        &KwinFocuser,
         &NotificationChooser,
     )
 }

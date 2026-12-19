@@ -1,4 +1,4 @@
-//! Closes windows with a one-shot KWin script that reports back over D-Bus.
+//! Runs one-shot KWin scripts that report back over D-Bus, and closes windows with one.
 
 use std::env;
 use std::fs;
@@ -30,7 +30,7 @@ impl Callback {
 pub struct KwinCloser;
 
 /// Escapes everything that could end or change a JavaScript string literal.
-fn js_string(text: &str) -> String {
+pub(crate) fn js_string(text: &str) -> String {
     let mut literal = String::from("\"");
     for unit in text.encode_utf16() {
         match char::from_u32(unit.into()) {
@@ -40,6 +40,13 @@ fn js_string(text: &str) -> String {
     }
     literal.push('"');
     literal
+}
+
+/// The script line that sends the value of a JavaScript expression back to `run_script`.
+pub(crate) fn report(value: &str) -> String {
+    format!(
+        r#"callDBus("{CALLBACK_NAME}", "{CALLBACK_PATH}", "{CALLBACK_NAME}", "Report", {value});"#
+    )
 }
 
 fn script(id: &str) -> String {
@@ -52,9 +59,10 @@ for (const window of workspace.windowList()) {{
         count++;
     }}
 }}
-callDBus("{CALLBACK_NAME}", "{CALLBACK_PATH}", "{CALLBACK_NAME}", "Report", count);
+{report}
 "#,
-        target = js_string(id)
+        target = js_string(id),
+        report = report("count")
     )
 }
 
@@ -85,46 +93,52 @@ async fn load_and_run(bus: &Connection, path: &str, plugin: &str) -> Result<(), 
     Ok(())
 }
 
+/// Loads and runs `source` in KWin and returns the number it reports. The script
+/// is unloaded and its file removed even when it fails.
+pub(crate) fn run_script(action: &str, source: &str) -> Result<i32, CloseError> {
+    let plugin = format!("summon-{action}-{}", std::process::id());
+    let dir = env::var_os("XDG_RUNTIME_DIR").map_or_else(env::temp_dir, PathBuf::from);
+    let file = dir.join(format!("{plugin}.js"));
+    fs::write(&file, source)?;
+
+    let (sender, receiver) = mpsc::channel();
+    let result = zbus::block_on(async {
+        let bus = connection::Builder::session()
+            .method_timeout(TIMEOUT)
+            .serve_at(CALLBACK_PATH, Callback(sender))
+            .name(CALLBACK_NAME)
+            .build()
+            .await?;
+        let ran = load_and_run(&bus, &file.to_string_lossy(), &plugin).await;
+        Ok::<_, CloseError>((bus, ran))
+    });
+
+    let result = result.and_then(|(bus, ran)| {
+        // Unload even after a failure, so no script stays behind in KWin.
+        let reply = ran.and_then(|()| {
+            receiver
+                .recv_timeout(TIMEOUT)
+                .map_err(|_| CloseError::NoReply(TIMEOUT))
+        });
+        // A failed unload must not turn a successful run into an error.
+        let _ = zbus::block_on(bus.call_method(
+            Some(KWIN),
+            "/Scripting",
+            Some(SCRIPTING),
+            "unloadScript",
+            &(plugin.as_str(),),
+        ));
+        reply
+    });
+
+    // A leftover file in the runtime directory is harmless and cleared at logout.
+    let _ = fs::remove_file(&file);
+    result
+}
+
 impl WindowCloser for KwinCloser {
     fn close_windows(&self, id: &str) -> Result<u32, CloseError> {
-        let plugin = format!("summon-close-{}", std::process::id());
-        let dir = env::var_os("XDG_RUNTIME_DIR").map_or_else(env::temp_dir, PathBuf::from);
-        let file = dir.join(format!("{plugin}.js"));
-        fs::write(&file, script(id))?;
-
-        let (sender, receiver) = mpsc::channel();
-        let result = zbus::block_on(async {
-            let bus = connection::Builder::session()
-                .method_timeout(TIMEOUT)
-                .serve_at(CALLBACK_PATH, Callback(sender))
-                .name(CALLBACK_NAME)
-                .build()
-                .await?;
-            let ran = load_and_run(&bus, &file.to_string_lossy(), &plugin).await;
-            Ok::<_, CloseError>((bus, ran))
-        });
-
-        let result = result.and_then(|(bus, ran)| {
-            // Unload even after a failure, so no script stays behind in KWin.
-            let reply = ran.and_then(|()| {
-                receiver
-                    .recv_timeout(TIMEOUT)
-                    .map_err(|_| CloseError::NoReply(TIMEOUT))
-            });
-            // A failed unload must not turn a successful close into an error.
-            let _ = zbus::block_on(bus.call_method(
-                Some(KWIN),
-                "/Scripting",
-                Some(SCRIPTING),
-                "unloadScript",
-                &(plugin.as_str(),),
-            ));
-            Ok(reply?.unsigned_abs())
-        });
-
-        // A leftover file in the runtime directory is harmless and cleared at logout.
-        let _ = fs::remove_file(&file);
-        result
+        Ok(run_script("close", &script(id))?.unsigned_abs())
     }
 }
 

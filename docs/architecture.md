@@ -9,11 +9,11 @@ KDE custom shortcut (Meta+Space) ──runs──▶ summon trigger
                                               │ Unix socket ($XDG_RUNTIME_DIR/summon.sock)
                                               ▼
 summon daemon (systemd --user service, model kept loaded)
-  audio  ─▶ vad ─▶ stt ─▶ command ─▶ matcher ─▶ launcher | closer ─▶ notify
+  audio  ─▶ vad ─▶ stt ─▶ command ─▶ matcher ─▶ launcher | closer | focuser ─▶ notify
 ```
 
-Milestone 1 skips the voice front-end: `summon open <app>` / `summon close <app>` call
-`cli → matcher → launcher|closer` directly; `summon say <text>` runs `command` first, standing in for
+Milestone 1 skips the voice front-end: `summon open <app>` / `summon close <app>` /
+`summon focus <app>` call `cli → matcher → launcher|closer|focuser` directly; `summon say <text>` runs `command` first, standing in for
 speech, and `summon transcribe <file.wav>` runs `stt` before that. `summon listen` records with `audio` and `vad`
 instead of reading a file. `summon daemon` runs the same pipeline once per `summon trigger`, with the
 model loaded once (ADR 0009). `summon eval <dir>` runs `stt → command → matcher` on labelled recordings
@@ -23,13 +23,14 @@ and only scores the result (ADR 0012). `src/main.rs` only parses arguments and w
 
 | Module     | Responsibility |
 |------------|----------------|
-| `cli`      | What `open`, `close`, `say`, `transcribe`, `listen` and `list` do, with exit codes: 0 ok, 1 failed, 3 no match, 4 unclear, 5 no command heard, 6 daemon lost its socket |
-| `command`  | Parse a transcript into a verb (`Open`/`Close`) and an app name; drop filler words (ADR 0006) |
+| `cli`      | What `open`, `close`, `focus`, `say`, `transcribe`, `listen` and `list` do, with exit codes: 0 ok, 1 failed, 3 no match, 4 unclear, 5 no command heard, 6 daemon lost its socket |
+| `command`  | Parse a transcript into a verb (`Open`/`Close`/`Focus`) and an app name; drop filler words (ADR 0006) |
 | `index`    | Scan `applications/` under `$XDG_DATA_HOME` and `$XDG_DATA_DIRS`; first id wins; skip `NoDisplay`/`Hidden`/non-applications; keep id, name, generic name, keywords, path |
 | `chooser`  | `Chooser` trait: on an ambiguous match, a notification with one button per candidate (ADR 0010) |
 | `matcher`  | Exact alias, then exact name, then nucleo fuzzy match; acts only if the best is near-perfect and well ahead of the runner-up |
 | `launcher` | `Launcher` trait: `kstart --application <desktop-id>` with a 5 s timeout; ids only from `index` (ADR 0004) |
 | `closer`   | `WindowCloser` (one-shot KWin script, reports over D-Bus) and `UnitKiller` (SIGTERM to `app-<id>@*.service`) (ADR 0003) |
+| `focuser`  | `WindowFocuser` trait: activates the app's topmost window with the same KWin script runner (ADR 0013) |
 | `config`   | `~/.config/summon/config.toml`: `model`, `[aliases]` |
 | `stt`      | `Transcriber` trait: whisper-rs with a local English model; reads 16 kHz WAV files (ADR 0007), writes them for `listen --save` |
 | `prompt`   | App names and alias keys as whisper's initial prompt (ADR 0011) |
@@ -46,8 +47,10 @@ and only scores the result (ADR 0012). `src/main.rs` only parses arguments and w
   `desktopFileName == "firefox"`; if none found or KWin is unavailable → SIGTERM to `app-firefox@*.service` units. No SIGTERM
   when KWin was reached but did not reply, so a "save changes?" prompt is never discarded.
 
+- **Focus:** transcript → `Focus("firefox")` → matcher → desktop id → KWin activates the topmost window
+  with that `desktopFileName`; if there is none, "not running" and nothing is launched.
 - **Ambiguous (`say` only):** matcher returns candidates → `chooser` asks → the clicked app goes to the
-  open or close flow above; no click does nothing. Typed `open`/`close` just exit 4.
+  open, close or focus flow above; no click does nothing. Typed `open`/`close`/`focus` just exit 4.
 
 ## Verified platform facts (KDE Plasma/KWin 6.8.4)
 - `kstart --application <id>`: returns in ~150 ms, window gets focus even from a systemd service, app
