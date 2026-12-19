@@ -1,7 +1,7 @@
 # summon
 
-Offline voice launcher for KDE Plasma (Wayland) on Fedora: say "open firefox", "switch to firefox" or
-"close firefox" and it happens. English only. Nothing leaves the machine.
+Offline voice launcher for KDE Plasma (Wayland) on Fedora: say "open firefox", "switch to firefox",
+"maximize firefox" or "close firefox" and it happens. English only. Nothing leaves the machine.
 
 ## Stack
 - Rust (edition 2024), single binary `summon`
@@ -9,6 +9,7 @@ Offline voice launcher for KDE Plasma (Wayland) on Fedora: say "open firefox", "
 - Apps: freedesktop `.desktop` files, fuzzy-matched with nucleo
 - Opening: `kstart --application <id>` (ADR 0004)
 - Switching: KWin script activates the app's topmost window (ADR 0013)
+- Window control: KWin script minimizes, maximizes, fullscreens or restores (ADR 0014)
 - Closing: KWin script over D-Bus (zbus); fallback SIGTERM to `app-<id>@*` systemd units
 - Feedback: notify-rust desktop notifications
 

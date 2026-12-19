@@ -8,6 +8,7 @@ use std::time::Instant;
 use anyhow::Context;
 use clap::{Parser, Subcommand};
 use notify_rust::{Hint, Notification, Timeout};
+use summon::arranger::{KwinArranger, WindowAction};
 use summon::audio::MicSource;
 use summon::chooser::NotificationChooser;
 use summon::closer::kwin::KwinCloser;
@@ -43,6 +44,26 @@ enum Command {
     },
     /// Switch to an app's window
     Focus {
+        #[arg(required = true)]
+        app: Vec<String>,
+    },
+    /// Minimize an app's windows
+    Minimize {
+        #[arg(required = true)]
+        app: Vec<String>,
+    },
+    /// Maximize an app's window
+    Maximize {
+        #[arg(required = true)]
+        app: Vec<String>,
+    },
+    /// Make an app's window full screen
+    Fullscreen {
+        #[arg(required = true)]
+        app: Vec<String>,
+    },
+    /// Undo minimize, maximize and full screen
+    Restore {
         #[arg(required = true)]
         app: Vec<String>,
     },
@@ -147,6 +168,10 @@ fn run(command: Command) -> anyhow::Result<u8> {
         Command::Focus { app } => {
             cli::focus(&app.join(" "), &apps, &load_config()?.aliases, &KwinFocuser)
         }
+        Command::Minimize { app } => arrange(&app, &apps, WindowAction::Minimize)?,
+        Command::Maximize { app } => arrange(&app, &apps, WindowAction::Maximize)?,
+        Command::Fullscreen { app } => arrange(&app, &apps, WindowAction::Fullscreen)?,
+        Command::Restore { app } => arrange(&app, &apps, WindowAction::Restore)?,
         Command::Say { text } => say(&text.join(" "), &apps, &load_config()?),
         Command::Transcribe {
             wav,
@@ -326,6 +351,20 @@ fn listen_once(
     Ok(Some(outcome))
 }
 
+fn arrange(
+    app: &[String],
+    apps: &[AppEntry],
+    action: WindowAction,
+) -> anyhow::Result<cli::Outcome> {
+    Ok(cli::arrange(
+        &app.join(" "),
+        apps,
+        &load_config()?.aliases,
+        action,
+        &KwinArranger,
+    ))
+}
+
 fn say(transcript: &str, apps: &[AppEntry], config: &Config) -> cli::Outcome {
     cli::say(
         transcript,
@@ -335,6 +374,7 @@ fn say(transcript: &str, apps: &[AppEntry], config: &Config) -> cli::Outcome {
         &KwinCloser,
         &SystemdKiller,
         &KwinFocuser,
+        &KwinArranger,
         &NotificationChooser,
     )
 }

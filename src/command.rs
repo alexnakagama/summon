@@ -1,9 +1,16 @@
 //! Turns a speech transcript into a command.
 
+use crate::arranger::WindowAction;
+
 const OPEN_VERBS: &[&str] = &["open", "launch", "start", "run"];
 const CLOSE_VERBS: &[&str] = &["close", "quit", "exit", "kill", "stop"];
 /// "go" is one too, but only in "go to".
 const FOCUS_VERBS: &[&str] = &["switch", "focus", "show"];
+const MINIMIZE_VERBS: &[&str] = &["minimize", "minimise", "hide"];
+const MAXIMIZE_VERBS: &[&str] = &["maximize", "maximise"];
+/// "full" is one too, but only in "full screen".
+const FULLSCREEN_VERBS: &[&str] = &["fullscreen"];
+const RESTORE_VERBS: &[&str] = &["restore", "unmaximize"];
 /// Dropped when it follows a focus verb, as in "switch to" or "show me".
 const FOCUS_LINKS: &[&str] = &["to", "on", "me"];
 /// Words Whisper commonly hears around a command; dropped wherever they appear.
@@ -16,6 +23,7 @@ pub enum Verb {
     Open,
     Close,
     Focus,
+    Arrange(WindowAction),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -41,6 +49,9 @@ pub fn parse(transcript: &str) -> Option<Command> {
         if word == "go" && words.peek().is_some_and(|next| next == "to") {
             break Verb::Focus;
         }
+        if word == "full" && words.next_if(|next| next == "screen").is_some() {
+            break Verb::Arrange(WindowAction::Fullscreen);
+        }
         if let Some(verb) = verb(&word) {
             break verb;
         }
@@ -62,6 +73,14 @@ fn verb(word: &str) -> Option<Verb> {
         Some(Verb::Close)
     } else if FOCUS_VERBS.contains(&word) {
         Some(Verb::Focus)
+    } else if MINIMIZE_VERBS.contains(&word) {
+        Some(Verb::Arrange(WindowAction::Minimize))
+    } else if MAXIMIZE_VERBS.contains(&word) {
+        Some(Verb::Arrange(WindowAction::Maximize))
+    } else if FULLSCREEN_VERBS.contains(&word) {
+        Some(Verb::Arrange(WindowAction::Fullscreen))
+    } else if RESTORE_VERBS.contains(&word) {
+        Some(Verb::Arrange(WindowAction::Restore))
     } else {
         None
     }
@@ -123,6 +142,35 @@ mod tests {
                 "{spoken:?}"
             );
         }
+    }
+
+    #[test]
+    fn knows_every_window_form() {
+        use WindowAction::{Fullscreen, Maximize, Minimize, Restore};
+        for (spoken, action) in [
+            ("minimize", Minimize),
+            ("minimise", Minimize),
+            ("hide", Minimize),
+            ("maximize", Maximize),
+            ("maximise", Maximize),
+            ("fullscreen", Fullscreen),
+            ("full screen", Fullscreen),
+            ("Full-screen", Fullscreen),
+            ("restore", Restore),
+            ("unmaximize", Restore),
+        ] {
+            assert_eq!(
+                parse(&format!("{spoken} kate")),
+                command(Verb::Arrange(action), "kate"),
+                "{spoken:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn full_is_a_verb_only_before_screen() {
+        assert_eq!(parse("full kate"), None);
+        assert_eq!(parse("open full kate"), command(Verb::Open, "full kate"));
     }
 
     #[test]

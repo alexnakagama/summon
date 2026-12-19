@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use crate::arranger::{Arranged, WindowAction, WindowArranger};
 use crate::chooser::Chooser;
 use crate::closer::{CloseError, UnitKiller, WindowCloser};
 use crate::command::{self, Verb};
@@ -109,6 +110,39 @@ fn focus_app(app: &AppEntry, focuser: &dyn WindowFocuser) -> Outcome {
     }
 }
 
+pub fn arrange(
+    query: &str,
+    apps: &[AppEntry],
+    aliases: &BTreeMap<String, String>,
+    action: WindowAction,
+    arranger: &dyn WindowArranger,
+) -> Outcome {
+    match resolve(query, apps, aliases) {
+        Ok(app) => arrange_app(app, action, arranger),
+        Err(unresolved) => unresolved.outcome,
+    }
+}
+
+fn arrange_app(app: &AppEntry, action: WindowAction, arranger: &dyn WindowArranger) -> Outcome {
+    let name = &app.name;
+    let (verb, doing, done) = match action {
+        WindowAction::Minimize => ("minimize", format!("Minimizing {name}"), "minimized"),
+        WindowAction::Maximize => ("maximize", format!("Maximizing {name}"), "maximized"),
+        WindowAction::Fullscreen => (
+            "full screen",
+            format!("Making {name} full screen"),
+            "made full screen",
+        ),
+        WindowAction::Restore => ("restore", format!("Restoring {name}"), "restored"),
+    };
+    match arranger.arrange(&app.id, action) {
+        Ok(Arranged::Done) => Outcome::new(OK, doing),
+        Ok(Arranged::NotRunning) => Outcome::new(FAILED, format!("{name} is not running")),
+        Ok(Arranged::Unsupported) => Outcome::new(FAILED, format!("{name} can't be {done}")),
+        Err(error) => Outcome::new(FAILED, format!("Cannot {verb} {name}: {error}")),
+    }
+}
+
 /// Parses a speech transcript and runs the command in it, if there is one.
 /// When the app name is ambiguous, `chooser` is asked which one was meant.
 #[expect(
@@ -123,6 +157,7 @@ pub fn say(
     windows: &dyn WindowCloser,
     units: &dyn UnitKiller,
     focuser: &dyn WindowFocuser,
+    arranger: &dyn WindowArranger,
     chooser: &dyn Chooser,
 ) -> Outcome {
     let Some(command) = command::parse(transcript) else {
@@ -144,6 +179,10 @@ pub fn say(
                 Verb::Open => "Open",
                 Verb::Close => "Close",
                 Verb::Focus => "Switch to",
+                Verb::Arrange(WindowAction::Minimize) => "Minimize",
+                Verb::Arrange(WindowAction::Maximize) => "Maximize",
+                Verb::Arrange(WindowAction::Fullscreen) => "Full screen",
+                Verb::Arrange(WindowAction::Restore) => "Restore",
             };
             let question = format!("{verb} which app for \"{}\"?", command.app);
             let picked = chooser.choose(&question, &candidates);
@@ -157,6 +196,7 @@ pub fn say(
         Verb::Open => open_app(app, launcher),
         Verb::Close => close_app(app, windows, units),
         Verb::Focus => focus_app(app, focuser),
+        Verb::Arrange(action) => arrange_app(app, action, arranger),
     }
 }
 
@@ -331,6 +371,36 @@ mod tests {
         }
     }
 
+    /// Records what was asked for and always answers `answer`.
+    struct FakeArranger {
+        answer: Arranged,
+        arranged: RefCell<Vec<(String, WindowAction)>>,
+    }
+
+    impl FakeArranger {
+        fn new(answer: Arranged) -> Self {
+            Self {
+                answer,
+                arranged: RefCell::default(),
+            }
+        }
+    }
+
+    impl WindowArranger for FakeArranger {
+        fn arrange(&self, id: &str, action: WindowAction) -> Result<Arranged, CloseError> {
+            self.arranged.borrow_mut().push((id.to_owned(), action));
+            Ok(self.answer)
+        }
+    }
+
+    struct BrokenArranger;
+
+    impl WindowArranger for BrokenArranger {
+        fn arrange(&self, _: &str, _: WindowAction) -> Result<Arranged, CloseError> {
+            Err(unavailable())
+        }
+    }
+
     /// Returns the exit code and how often the SIGTERM fallback ran.
     fn close_with(windows: Result<u32, CloseError>, running: u32) -> (u8, u32) {
         let units = FakeUnits {
@@ -390,6 +460,7 @@ mod tests {
             windows,
             &units,
             &FakeFocuser::default(),
+            &FakeArranger::new(Arranged::Done),
             &FakeChooser::default(),
         );
         (outcome, launcher.0.into_inner())
@@ -416,6 +487,7 @@ mod tests {
         launched: Vec<String>,
         closed: Vec<String>,
         focused: Vec<String>,
+        arranged: Vec<(String, WindowAction)>,
         questions: Vec<String>,
     }
 
@@ -434,6 +506,12 @@ mod tests {
     }
 
     fn say_focusing(transcript: &str, pick: Option<&'static str>, running: bool) -> Said {
+        let answer = if running {
+            Arranged::Done
+        } else {
+            Arranged::NotRunning
+        };
+        let arranger = FakeArranger::new(answer);
         let launcher = FakeLauncher::default();
         let windows = RecordingWindows::default();
         let units = FakeUnits {
@@ -456,6 +534,7 @@ mod tests {
             &windows,
             &units,
             &focuser,
+            &arranger,
             &chooser,
         );
         assert_eq!(units.calls.get(), 0);
@@ -464,8 +543,68 @@ mod tests {
             launched: launcher.0.into_inner(),
             closed: windows.0.into_inner(),
             focused: focuser.focused.into_inner(),
+            arranged: arranger.arranged.into_inner(),
             questions: chooser.questions.into_inner(),
         }
+    }
+
+    #[test]
+    fn typed_arrange_acts_only_on_a_clear_name() {
+        let arranger = FakeArranger::new(Arranged::Done);
+        let run = |query| {
+            arrange(
+                query,
+                &apps(),
+                &BTreeMap::new(),
+                WindowAction::Minimize,
+                &arranger,
+            )
+        };
+        assert_eq!(run("kcalc"), Outcome::new(OK, "Minimizing KCalc"));
+        assert_eq!(run("fire").code, AMBIGUOUS);
+        assert_eq!(
+            *arranger.arranged.borrow(),
+            [("org.kde.kcalc".to_owned(), WindowAction::Minimize)]
+        );
+    }
+
+    #[test]
+    fn say_arranges_the_picked_app() {
+        let said = say_choosing("full screen fire", Some("b.fire"));
+        assert_eq!(said.outcome, Outcome::new(OK, "Making Firefox full screen"));
+        assert_eq!(
+            said.arranged,
+            [("b.fire".to_owned(), WindowAction::Fullscreen)]
+        );
+        assert_eq!(said.questions, ["Full screen which app for \"fire\"?"]);
+        assert!(said.launched.is_empty());
+        assert!(said.focused.is_empty());
+    }
+
+    #[test]
+    fn arranging_a_stopped_app_launches_and_closes_nothing() {
+        let said = say_focusing("minimize kcalc", None, false);
+        assert_eq!(said.outcome, Outcome::new(FAILED, "KCalc is not running"));
+        assert!(said.launched.is_empty());
+        assert!(said.closed.is_empty());
+        assert!(said.focused.is_empty());
+    }
+
+    #[test]
+    fn unsupported_and_broken_arrangers_fail() {
+        let apps = apps();
+        let unsupported = arrange_app(
+            &apps[0],
+            WindowAction::Maximize,
+            &FakeArranger::new(Arranged::Unsupported),
+        );
+        assert_eq!(
+            unsupported,
+            Outcome::new(FAILED, "KCalc can't be maximized")
+        );
+        let broken = arrange_app(&apps[0], WindowAction::Restore, &BrokenArranger);
+        assert_eq!(broken.code, FAILED);
+        assert!(broken.message.starts_with("Cannot restore KCalc: "));
     }
 
     #[test]

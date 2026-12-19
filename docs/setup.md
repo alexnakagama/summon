@@ -53,7 +53,7 @@ systemctl --user restart summon
 ```
 
 ## Measuring accuracy
-`summon eval` scores labelled recordings without opening, closing or focusing anything (ADR 0012). Record your
+`summon eval` scores labelled recordings without opening, closing, focusing or arranging anything (ADR 0012). Record your
 own commands into `models/samples/` (gitignored):
 
 ```sh

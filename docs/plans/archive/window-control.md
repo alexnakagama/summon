@@ -1,3 +1,4 @@
+Status: done 2026-12-18
 # Window control: minimize, maximize, fullscreen, restore
 **Goal:** "minimize firefox", "maximize firefox", "full screen firefox" and "restore firefox", by voice (`say`, `listen`, daemon) or typed. Never launches or closes anything.
 **ADR:** builds on 0003 (KWin script), 0005, 0006, 0010, 0013; new: 0014
