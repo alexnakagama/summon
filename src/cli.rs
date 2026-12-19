@@ -140,9 +140,13 @@ pub fn utterance(samples: Vec<f32>, end: End) -> Result<Vec<f32>, Outcome> {
 }
 
 /// The words spoken in `samples`, or the outcome explaining why there are none.
-pub fn hear(samples: &[f32], transcriber: &dyn Transcriber) -> Result<String, Outcome> {
+pub fn hear(
+    samples: &[f32],
+    transcriber: &dyn Transcriber,
+    prompt: &str,
+) -> Result<String, Outcome> {
     let text = transcriber
-        .transcribe(samples)
+        .transcribe(samples, prompt)
         .map_err(|error| Outcome::new(FAILED, error.to_string()))?;
     let text = strip_tags(&text);
     if text.is_empty() {
@@ -482,7 +486,7 @@ mod tests {
     struct FakeTranscriber(Result<&'static str, &'static str>);
 
     impl Transcriber for FakeTranscriber {
-        fn transcribe(&self, _: &[f32]) -> Result<String, SttError> {
+        fn transcribe(&self, _: &[f32], _: &str) -> Result<String, SttError> {
             self.0
                 .map(str::to_owned)
                 .map_err(|reason| SttError::Transcribe(reason.into()))
@@ -490,7 +494,22 @@ mod tests {
     }
 
     fn hear_with(result: Result<&'static str, &'static str>) -> Result<String, Outcome> {
-        hear(&[], &FakeTranscriber(result))
+        hear(&[], &FakeTranscriber(result), "")
+    }
+
+    /// Answers with the prompt it was given.
+    struct EchoTranscriber;
+
+    impl Transcriber for EchoTranscriber {
+        fn transcribe(&self, _: &[f32], prompt: &str) -> Result<String, SttError> {
+            Ok(prompt.to_owned())
+        }
+    }
+
+    #[test]
+    fn hear_passes_the_prompt_on_unchanged() {
+        let prompt = "System Settings, Dolphin";
+        assert_eq!(hear(&[], &EchoTranscriber, prompt).unwrap(), prompt);
     }
 
     #[test]

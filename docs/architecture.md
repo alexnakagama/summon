@@ -31,6 +31,7 @@ model loaded once (ADR 0009); `src/main.rs` only parses arguments and wires the 
 | `closer`   | `WindowCloser` (one-shot KWin script, reports over D-Bus) and `UnitKiller` (SIGTERM to `app-<id>@*.service`) (ADR 0003) |
 | `config`   | `~/.config/summon/config.toml`: `model`, `[aliases]` |
 | `stt`      | `Transcriber` trait: whisper-rs with a local English model; reads 16 kHz WAV files (ADR 0007), writes them for `listen --save` |
+| `prompt`   | App names and alias keys as whisper's initial prompt (ADR 0011) |
 | `audio`    | `AudioSource` trait: default mic via cpal, downmixed and resampled to 16 kHz mono; `record` reads one utterance (ADR 0008) |
 | `vad`      | Energy-based endpointing: detect speech start, stop after trailing silence, cap the length (ADR 0008) |
 | `notify`   | `Notifier` trait: desktop notifications for results and errors |

@@ -28,8 +28,9 @@ pub enum SttError {
 }
 
 pub trait Transcriber {
-    /// `samples` are mono, at [`SAMPLE_RATE`], in [-1, 1].
-    fn transcribe(&self, samples: &[f32]) -> Result<String, SttError>;
+    /// `samples` are mono, at [`SAMPLE_RATE`], in [-1, 1]. `prompt` holds words
+    /// likely to be spoken, and may be empty.
+    fn transcribe(&self, samples: &[f32], prompt: &str) -> Result<String, SttError>;
 }
 
 pub struct WhisperTranscriber {
@@ -54,7 +55,7 @@ impl WhisperTranscriber {
 }
 
 impl Transcriber for WhisperTranscriber {
-    fn transcribe(&self, samples: &[f32]) -> Result<String, SttError> {
+    fn transcribe(&self, samples: &[f32], prompt: &str) -> Result<String, SttError> {
         let failed = |source: WhisperError| SttError::Transcribe(source.to_string());
 
         let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
@@ -64,6 +65,9 @@ impl Transcriber for WhisperTranscriber {
         params.set_print_progress(false);
         params.set_print_realtime(false);
         params.set_print_timestamps(false);
+        if !prompt.is_empty() {
+            params.set_initial_prompt(prompt);
+        }
 
         let mut audio = samples.to_vec();
         audio.resize(audio.len().max(MIN_SAMPLES), 0.0);
@@ -237,6 +241,6 @@ mod tests {
         let model = env::var_os("SUMMON_TEST_MODEL").expect("SUMMON_TEST_MODEL is set");
         let transcriber = WhisperTranscriber::load(Path::new(&model)).unwrap();
         let silence = vec![0.0; SAMPLE_RATE as usize];
-        transcriber.transcribe(&silence).unwrap();
+        transcriber.transcribe(&silence, "Firefox").unwrap();
     }
 }

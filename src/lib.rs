@@ -11,5 +11,6 @@ pub mod ipc;
 pub mod launcher;
 pub mod matcher;
 pub mod notify;
+pub mod prompt;
 pub mod stt;
 pub mod vad;

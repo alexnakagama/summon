@@ -17,7 +17,7 @@ use summon::launcher::KstartLauncher;
 use summon::notify::{DesktopNotifier, Notifier};
 use summon::stt::{self, Transcriber, WhisperTranscriber};
 use summon::vad::VadConfig;
-use summon::{audio, cli, index, ipc};
+use summon::{audio, cli, index, ipc, prompt};
 
 /// Offline launcher for KDE Plasma.
 #[derive(Parser)]
@@ -132,7 +132,8 @@ fn run(command: Command) -> anyhow::Result<u8> {
             // A bad recording fails before the slow model load.
             let samples = stt::read_wav(&wav)?;
             let transcriber = WhisperTranscriber::load(&model)?;
-            match cli::hear(&samples, &transcriber) {
+            let prompt = prompt::vocabulary(&apps, &config.aliases);
+            match cli::hear(&samples, &transcriber, &prompt) {
                 Ok(text) => {
                     writeln!(io::stdout(), "{text}")?;
                     if dry_run {
@@ -230,17 +231,19 @@ fn listen_once(
     if let Some(path) = save {
         stt::write_wav(path, &samples)?;
     }
-    let outcome =
-        match cli::utterance(samples, end).and_then(|samples| cli::hear(&samples, transcriber)) {
-            Ok(text) => {
-                writeln!(io::stdout(), "{text}")?;
-                if dry_run {
-                    return Ok(None);
-                }
-                say(&text, apps, config)
+    let prompt = prompt::vocabulary(apps, &config.aliases);
+    let heard =
+        cli::utterance(samples, end).and_then(|samples| cli::hear(&samples, transcriber, &prompt));
+    let outcome = match heard {
+        Ok(text) => {
+            writeln!(io::stdout(), "{text}")?;
+            if dry_run {
+                return Ok(None);
             }
-            Err(outcome) => outcome,
-        };
+            say(&text, apps, config)
+        }
+        Err(outcome) => outcome,
+    };
     Ok(Some(outcome))
 }
 
