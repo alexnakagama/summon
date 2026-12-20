@@ -12,6 +12,7 @@ Offline voice launcher for KDE Plasma (Wayland) on Fedora: say "open firefox", "
 - Switching: KWin script activates the app's topmost window (ADR 0013)
 - Window control: KWin script minimizes, maximizes, fullscreens or restores (ADR 0014)
 - Window placement: KWin script tiles to a half of the screen or moves to a desktop (ADR 0016)
+- Media: MPRIS over D-Bus (zbus); volume: `wpctl` (ADR 0018)
 - "This window": KWin script captures the focused window when listening starts (ADR 0015)
 - Closing: KWin script over D-Bus (zbus); fallback SIGTERM to `app-<id>@*` systemd units
 - Feedback: notify-rust desktop notifications

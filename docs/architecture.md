@@ -9,7 +9,7 @@ KDE custom shortcut (Meta+Space) ──runs──▶ summon trigger
                                               │ Unix socket ($XDG_RUNTIME_DIR/summon.sock)
                                               ▼
 summon daemon (systemd --user service, model kept loaded)
-  audio  ─▶ vad ─▶ stt ─▶ command ─▶ matcher ─▶ launcher | closer | focuser | arranger ─▶ notify
+  audio  ─▶ vad ─▶ stt ─▶ command ─▶ matcher ─▶ launcher | closer | focuser | arranger | media | volume ─▶ notify
 ```
 
 Milestone 1 skips the voice front-end: `summon open <app>` / `summon close <app>` /
@@ -26,7 +26,7 @@ and only scores the result (ADR 0012). `src/main.rs` only parses arguments and w
 | Module     | Responsibility |
 |------------|----------------|
 | `cli`      | What `open`, `close`, `focus`, `minimize`, `maximize`, `fullscreen`, `restore`, `move`, `say`, `transcribe`, `listen` and `list` do, with exit codes: 0 ok, 1 failed, 3 no match, 4 unclear, 5 no command heard, 6 daemon lost its socket |
-| `command`  | Parse a transcript into a list of commands, each a verb (`Open`/`Close`/`Focus`/`Arrange`) and an app name or "this", with the place for a move; split at "and"/"then", resolve "it", drop filler words (ADR 0006, ADR 0015, ADR 0016, ADR 0017) |
+| `command`  | Parse a transcript into a list of commands, each a verb (`Open`/`Close`/`Focus`/`Arrange`/`Media`/`Volume`) and an app name, "this" or the default player/output, with the place for a move; split at "and"/"then", resolve "it", drop filler words (ADR 0006, ADR 0015, ADR 0016, ADR 0017) |
 | `index`    | Scan `applications/` under `$XDG_DATA_HOME` and `$XDG_DATA_DIRS`; first id wins; skip `NoDisplay`/`Hidden`/non-applications; keep id, name, generic name, keywords, path |
 | `chooser`  | `Chooser` trait: on an ambiguous match, a notification with one button per candidate (ADR 0010) |
 | `matcher`  | Exact alias, then exact name, then nucleo fuzzy match; acts only if the best is near-perfect and well ahead of the runner-up |
@@ -36,6 +36,8 @@ and only scores the result (ADR 0012). `src/main.rs` only parses arguments and w
 | `focuser`  | `WindowFocuser` trait: activates the app's topmost window with the same KWin script runner (ADR 0013) |
 | `arranger` | `WindowArranger` trait: minimizes all the targeted windows, or maximizes, fullscreens, restores, tiles or moves to a desktop the topmost, with the same runner (ADR 0014, ADR 0016) |
 | `watcher`  | `WindowWatcher` trait: lists an app's normal windows and waits for a new one, so a chain can act on a window it just opened (ADR 0017) |
+| `media`    | `MediaPlayer` trait: MPRIS players over D-Bus; picks the player (playing first) and sends play, pause, next, previous (ADR 0018) |
+| `volume`   | `Volume` trait: `wpctl` raises, lowers, mutes or unmutes the default output by 5% steps (ADR 0018) |
 | `config`   | `~/.config/summon/config.toml`: `model`, `[aliases]` |
 | `stt`      | `Transcriber` trait: whisper-rs with a local English model; reads 16 kHz WAV files (ADR 0007), writes them for `listen --save` |
 | `prompt`   | App names and alias keys as whisper's initial prompt (ADR 0011) |
@@ -60,6 +62,8 @@ and only scores the result (ADR 0012). `src/main.rs` only parses arguments and w
   topmost window to the left half of its screen, or changes its desktop ("there is no desktop 9" if missing).
 - **This window:** `active` captures the focused window → transcript → `Close`/`Arrange` + `This` → KWin
   acts on that window only, by its `internalId`. No matcher, chooser or SIGTERM.
+- **Media:** transcript → `Media(Pause)` + optional app → MPRIS players on the session bus → the playing one (or the named app's) gets the call; no player → "Nothing is playing".
+- **Volume:** transcript → `Volume(Up)` → `wpctl` on `@DEFAULT_AUDIO_SINK@`, 5% steps, max 100%.
 - **Ambiguous (`say` only):** matcher returns candidates → `chooser` asks → the clicked app goes to the
   flow above for its verb; no click does nothing. Typed commands just exit 4.
 

@@ -1,3 +1,5 @@
+Status: done 2026-12-20
+
 # Media and volume control
 **Goal:** Voice commands "pause", "play", "next song", "previous", "pause spotify", "volume up/down",
 "mute", "unmute", also inside chains ("pause music and open kate").   **ADR:** new 0018 (last task)

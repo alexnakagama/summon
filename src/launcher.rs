@@ -51,39 +51,40 @@ impl KstartLauncher {
             .stderr(Stdio::null());
         command
     }
+}
 
-    fn run(&self, mut command: Command) -> Result<(), LaunchError> {
-        let program = || self.program.clone();
-        let io_error = |source| LaunchError::Io {
-            program: program(),
-            source,
-        };
-        let mut child = command.spawn().map_err(|source| match source.kind() {
-            io::ErrorKind::NotFound => LaunchError::MissingProgram(program()),
-            _ => io_error(source),
-        })?;
-        match child.wait_timeout(self.timeout).map_err(io_error)? {
-            Some(status) if status.success() => Ok(()),
-            Some(status) => Err(LaunchError::Failed {
-                program: program(),
-                status,
-            }),
-            None => {
-                // Stops the hung helper only; no app runs inside it.
-                child.kill().map_err(io_error)?;
-                child.wait().map_err(io_error)?;
-                Err(LaunchError::Timeout {
-                    program: program(),
-                    limit: self.timeout,
-                })
-            }
+/// Runs `command` to completion within `limit`; a hung helper is killed.
+pub fn run_with_timeout(mut command: Command, limit: Duration) -> Result<(), LaunchError> {
+    let name = command.get_program().to_string_lossy().into_owned();
+    let io_error = |source| LaunchError::Io {
+        program: name.clone(),
+        source,
+    };
+    let mut child = command.spawn().map_err(|source| match source.kind() {
+        io::ErrorKind::NotFound => LaunchError::MissingProgram(name.clone()),
+        _ => io_error(source),
+    })?;
+    match child.wait_timeout(limit).map_err(io_error)? {
+        Some(status) if status.success() => Ok(()),
+        Some(status) => Err(LaunchError::Failed {
+            program: name.clone(),
+            status,
+        }),
+        None => {
+            // Stops the hung helper only; no app runs inside it.
+            child.kill().map_err(io_error)?;
+            child.wait().map_err(io_error)?;
+            Err(LaunchError::Timeout {
+                program: name.clone(),
+                limit,
+            })
         }
     }
 }
 
 impl Launcher for KstartLauncher {
     fn launch(&self, id: &str) -> Result<(), LaunchError> {
-        self.run(self.command(id))
+        run_with_timeout(self.command(id), self.timeout)
     }
 }
 
@@ -120,10 +121,9 @@ mod tests {
 
     #[test]
     fn gives_up_on_a_hung_program() {
-        let launcher = launcher("sleep");
         let mut command = Command::new("sleep");
         command.arg("30");
-        let error = launcher.run(command).unwrap_err();
+        let error = run_with_timeout(command, Duration::from_millis(200)).unwrap_err();
         assert!(matches!(error, LaunchError::Timeout { .. }));
     }
 

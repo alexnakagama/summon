@@ -1,6 +1,8 @@
 //! Turns a speech transcript into a command.
 
 use crate::arranger::WindowAction;
+use crate::media::MediaAction;
+use crate::volume::VolumeAction;
 
 const OPEN_VERBS: &[&str] = &["open", "launch", "start", "run"];
 const CLOSE_VERBS: &[&str] = &["close", "quit", "exit", "kill", "stop"];
@@ -15,6 +17,10 @@ const RESTORE_VERBS: &[&str] = &["restore", "unmaximize"];
 const MOVE_VERBS: &[&str] = &["move", "put", "send", "snap"];
 /// May come before the place.
 const PLACE_LINKS: &[&str] = &["to", "on", "onto"];
+const PLAY_VERBS: &[&str] = &["play", "resume", "unpause"];
+const NEXT_VERBS: &[&str] = &["next", "skip"];
+/// Dropped from a media command: "pause the music" names no app.
+const MEDIA_WORDS: &[&str] = &["music", "song", "track", "video", "playing", "playback"];
 /// Desktop numbers as words; the first is desktop 1.
 const NUMBERS: &[&str] = &[
     "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
@@ -32,6 +38,10 @@ pub enum Verb {
     Close,
     Focus,
     Arrange(WindowAction),
+    /// Acts on a media player; the object is an app or [`Object::Default`].
+    Media(MediaAction),
+    /// Changes the default output; the object is always [`Object::Default`].
+    Volume(VolumeAction),
 }
 
 /// Said after a close or window verb to mean the focused window, not an app.
@@ -44,6 +54,8 @@ pub enum Object {
     App(String),
     /// The window that was focused; only with [`Verb::Close`] and [`Verb::Arrange`].
     This,
+    /// Nothing named: the chosen media player, or the default output.
+    Default,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -72,7 +84,42 @@ fn starts_command(words: &[String], at: usize) -> bool {
     match words[at].as_str() {
         "go" => next == Some("to"),
         "full" => next == Some("screen"),
-        word => MOVE_VERBS.contains(&word) || verb(word).is_some(),
+        word => {
+            MOVE_VERBS.contains(&word) || verb(word).is_some() || volume_phrase(words, at).is_some()
+        }
+    }
+}
+
+fn direction(word: Option<&String>) -> Option<VolumeAction> {
+    match word.map(String::as_str) {
+        Some("up") => Some(VolumeAction::Up),
+        Some("down") => Some(VolumeAction::Down),
+        _ => None,
+    }
+}
+
+/// A volume command at `words[at]` and how many words it takes: "volume up", "turn it down",
+/// "turn up the volume", "louder", "mute".
+fn volume_phrase(words: &[String], at: usize) -> Option<(VolumeAction, usize)> {
+    let next = words.get(at + 1);
+    let after = words.get(at + 2);
+    let is_target = |word: Option<&String>| word.is_some_and(|w| w == "volume" || w == "it");
+    match words[at].as_str() {
+        "louder" => Some((VolumeAction::Up, 1)),
+        "quieter" | "softer" => Some((VolumeAction::Down, 1)),
+        "mute" => Some((VolumeAction::Mute, 1)),
+        "unmute" => Some((VolumeAction::Unmute, 1)),
+        "volume" => direction(next).map(|action| (action, 2)),
+        "turn" => {
+            if let Some(action) = direction(next) {
+                Some((action, if is_target(after) { 3 } else { 2 }))
+            } else if is_target(next) {
+                direction(after).map(|action| (action, 3))
+            } else {
+                None
+            }
+        }
+        _ => None,
     }
 }
 
@@ -115,9 +162,12 @@ pub fn parse_all(transcript: &str) -> Option<Vec<Command>> {
             && name == "it"
         {
             command.object = previous.object.clone();
-            if command.object == Object::This
-                && !matches!(command.verb, Verb::Close | Verb::Arrange(_))
-            {
+            let fits = match command.object {
+                Object::This => matches!(command.verb, Verb::Close | Verb::Arrange(_)),
+                Object::Default => matches!(command.verb, Verb::Media(_) | Verb::Volume(_)),
+                Object::App(_) => true,
+            };
+            if !fits {
                 return None;
             }
         }
@@ -133,6 +183,12 @@ fn parse_part(words: &[String]) -> Option<Command> {
     let mut at = 0;
     let verb = loop {
         let word = words.get(at)?;
+        if let Some((action, used)) = volume_phrase(words, at) {
+            return (at + used == words.len()).then_some(Command {
+                verb: Verb::Volume(action),
+                object: Object::Default,
+            });
+        }
         if starts_command(words, at) {
             if word == "go" || word == "full" {
                 at += 1;
@@ -159,6 +215,28 @@ fn parse_part(words: &[String]) -> Option<Command> {
         Some(verb) => verb,
         None => Verb::Arrange(take_place(&mut rest)?),
     };
+    let verb = match verb {
+        Verb::Close
+            if rest
+                .first()
+                .is_some_and(|w| MEDIA_WORDS.contains(&w.as_str())) =>
+        {
+            Verb::Media(MediaAction::Pause)
+        }
+        verb => verb,
+    };
+    if matches!(verb, Verb::Media(_)) {
+        rest.retain(|word| !MEDIA_WORDS.contains(&word.as_str()));
+        if rest.first().is_some_and(|w| w == "on" || w == "in") {
+            rest.remove(0);
+        }
+        let object = if rest.is_empty() {
+            Object::Default
+        } else {
+            Object::App(rest.join(" "))
+        };
+        return Some(Command { verb, object });
+    }
     let name = rest.join(" ");
     if name.is_empty() {
         return None;
@@ -227,6 +305,14 @@ fn verb(word: &str) -> Option<Verb> {
         Some(Verb::Arrange(WindowAction::Fullscreen))
     } else if RESTORE_VERBS.contains(&word) {
         Some(Verb::Arrange(WindowAction::Restore))
+    } else if PLAY_VERBS.contains(&word) {
+        Some(Verb::Media(MediaAction::Play))
+    } else if word == "pause" {
+        Some(Verb::Media(MediaAction::Pause))
+    } else if NEXT_VERBS.contains(&word) {
+        Some(Verb::Media(MediaAction::Next))
+    } else if word == "previous" {
+        Some(Verb::Media(MediaAction::Previous))
     } else {
         None
     }
@@ -570,5 +656,109 @@ mod tests {
         ] {
             assert_eq!(parse_all(spoken), None, "{spoken:?}");
         }
+    }
+
+    fn default(verb: Verb) -> (Verb, Object) {
+        (verb, Object::Default)
+    }
+
+    #[test]
+    fn knows_every_media_form() {
+        use MediaAction::{Next, Pause, Play, Previous};
+        for (spoken, action) in [
+            ("play", Play),
+            ("resume", Play),
+            ("unpause the music", Play),
+            ("pause", Pause),
+            ("pause the song", Pause),
+            ("stop the music", Pause),
+            ("stop playing", Pause),
+            ("next", Next),
+            ("next song", Next),
+            ("skip track", Next),
+            ("previous", Previous),
+            ("previous track", Previous),
+        ] {
+            assert_eq!(
+                all(spoken),
+                vec![default(Verb::Media(action))],
+                "{spoken:?}"
+            );
+        }
+        assert_eq!(parse("stop"), None);
+    }
+
+    #[test]
+    fn a_media_command_may_name_an_app() {
+        for spoken in [
+            "pause spotify",
+            "pause the music on spotify",
+            "pause in spotify",
+        ] {
+            assert_eq!(
+                all(spoken),
+                vec![app(Verb::Media(MediaAction::Pause), "spotify")],
+                "{spoken:?}"
+            );
+        }
+        assert_eq!(
+            all("play music on firefox"),
+            vec![app(Verb::Media(MediaAction::Play), "firefox")]
+        );
+    }
+
+    #[test]
+    fn knows_every_volume_form() {
+        use VolumeAction::{Down, Mute, Unmute, Up};
+        for (spoken, action) in [
+            ("volume up", Up),
+            ("volume down", Down),
+            ("turn the volume up", Up),
+            ("turn it down", Down),
+            ("turn up the volume", Up),
+            ("turn down", Down),
+            ("louder", Up),
+            ("quieter", Down),
+            ("softer", Down),
+            ("mute", Mute),
+            ("unmute", Unmute),
+        ] {
+            assert_eq!(
+                all(spoken),
+                vec![default(Verb::Volume(action))],
+                "{spoken:?}"
+            );
+        }
+        for spoken in ["volume", "volume up firefox", "turn it", "turn firefox up"] {
+            assert_eq!(parse_all(spoken), None, "{spoken:?}");
+        }
+    }
+
+    #[test]
+    fn media_and_volume_chain() {
+        assert_eq!(
+            all("pause music and open kate then mute"),
+            vec![
+                default(Verb::Media(MediaAction::Pause)),
+                app(Verb::Open, "kate"),
+                default(Verb::Volume(VolumeAction::Mute)),
+            ]
+        );
+        assert_eq!(
+            all("play music and pause it"),
+            vec![
+                default(Verb::Media(MediaAction::Play)),
+                default(Verb::Media(MediaAction::Pause)),
+            ]
+        );
+        assert_eq!(
+            all("open spotify and play it"),
+            vec![
+                app(Verb::Open, "spotify"),
+                app(Verb::Media(MediaAction::Play), "spotify"),
+            ]
+        );
+        assert_eq!(parse_all("pause and open it"), None);
+        assert_eq!(parse_all("close this and pause it"), None);
     }
 }

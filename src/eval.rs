@@ -11,6 +11,9 @@ use crate::matcher::{self, Match};
 /// The id scored for "this", which names no app.
 const THIS_WINDOW: &str = "this window";
 
+/// The id scored for a media or volume command that names no app.
+const DEFAULT_TARGET: &str = "default";
+
 /// What summon would do: a verb on one app or the focused window.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Action {
@@ -146,6 +149,7 @@ fn target(
     let found = match command.object {
         Object::App(name) => matcher::best(&name, apps, aliases),
         Object::This => Match::Confident(THIS_WINDOW.into()),
+        Object::Default => Match::Confident(DEFAULT_TARGET.into()),
     };
     (command.verb, found)
 }

@@ -11,8 +11,11 @@ use crate::focuser::WindowFocuser;
 use crate::index::AppEntry;
 use crate::launcher::Launcher;
 use crate::matcher::{self, Match};
+use crate::media;
+use crate::media::{MediaAction, MediaPlayer};
 use crate::stt::Transcriber;
 use crate::vad::End;
+use crate::volume::{Volume, VolumeAction};
 use crate::watcher::WindowWatcher;
 
 /// Exit codes; 2 is left to clap for usage errors.
@@ -112,6 +115,60 @@ fn focus_app(app: &AppEntry, focuser: &dyn WindowFocuser) -> Outcome {
     }
 }
 
+/// Sends a media `action` to the player of `app`, or to the chosen player when no app is named.
+pub fn control_media(
+    app: Option<&AppEntry>,
+    action: MediaAction,
+    media: &dyn MediaPlayer,
+) -> Outcome {
+    let name = app.map(|app| app.name.as_str());
+    let no_player = || match name {
+        Some(name) => format!("{name} has no media player"),
+        None => "Nothing is playing".to_owned(),
+    };
+    let players = match media.players() {
+        Ok(players) => players,
+        Err(error) => return Outcome::new(FAILED, format!("Cannot reach media players: {error}")),
+    };
+    let chosen = media::pick(&players, app, action);
+    if chosen.is_empty() {
+        return Outcome::new(FAILED, no_player());
+    }
+    for player in &chosen {
+        if let Err(error) = media.send(&player.bus_name, action) {
+            return Outcome::new(
+                FAILED,
+                format!("Cannot control {}: {error}", player.identity),
+            );
+        }
+    }
+    let target = match (name, chosen.as_slice()) {
+        (Some(name), _) => name.to_owned(),
+        (None, [only]) => only.identity.clone(),
+        (None, _) => "all players".to_owned(),
+    };
+    let message = match action {
+        MediaAction::Play => format!("Playing {target}"),
+        MediaAction::Pause => format!("Paused {target}"),
+        MediaAction::Next => format!("Next track on {target}"),
+        MediaAction::Previous => format!("Previous track on {target}"),
+    };
+    Outcome::new(OK, message)
+}
+
+pub fn change_volume(action: VolumeAction, volume: &dyn Volume) -> Outcome {
+    let message = match action {
+        VolumeAction::Up => "Volume up",
+        VolumeAction::Down => "Volume down",
+        VolumeAction::Mute => "Muted",
+        VolumeAction::Unmute => "Unmuted",
+    };
+    match volume.change(action) {
+        Ok(()) => Outcome::new(OK, message),
+        Err(error) => Outcome::new(FAILED, format!("Cannot change the volume: {error}")),
+    }
+}
+
 pub fn arrange(
     query: &str,
     apps: &[AppEntry],
@@ -203,7 +260,7 @@ fn act_on_this(
         },
         Verb::Arrange(action) => arrange_target(name, target, action, tools.arranger),
         // `command::parse_all` never pairs these with `Object::This`.
-        Verb::Open | Verb::Focus => no_window(),
+        Verb::Open | Verb::Focus | Verb::Media(_) | Verb::Volume(_) => no_window(),
     }
 }
 
@@ -216,6 +273,8 @@ pub struct Tools<'a> {
     pub arranger: &'a dyn WindowArranger,
     pub chooser: &'a dyn Chooser,
     pub watcher: &'a dyn WindowWatcher,
+    pub media: &'a dyn MediaPlayer,
+    pub volume: &'a dyn Volume,
 }
 
 /// Parses a speech transcript and runs the commands in it, in order.
@@ -344,6 +403,12 @@ pub fn say(
                 }
             }
             Object::This => act_on_this(verb, &this, apps, tools),
+            Object::Default => match verb {
+                Verb::Media(action) => control_media(None, action, tools.media),
+                Verb::Volume(action) => change_volume(action, tools.volume),
+                // `command::parse_all` never pairs these with `Object::Default`.
+                _ => Outcome::new(FAILED, "Nothing to act on"),
+            },
         };
         messages.push(outcome.message);
         code = outcome.code;
@@ -360,6 +425,9 @@ fn run_on_app(verb: Verb, app: &AppEntry, tools: &Tools) -> Outcome {
         Verb::Close => close_app(app, tools.windows, tools.units),
         Verb::Focus => focus_app(app, tools.focuser),
         Verb::Arrange(action) => arrange_app(app, action, tools.arranger),
+        Verb::Media(action) => control_media(Some(app), action, tools.media),
+        // `command::parse_all` never pairs a volume change with an app.
+        Verb::Volume(_) => Outcome::new(FAILED, format!("{} has no volume", app.name)),
     }
 }
 
@@ -369,6 +437,11 @@ fn question_verb(verb: &Verb) -> &'static str {
         Verb::Open => "Open",
         Verb::Close => "Close",
         Verb::Focus => "Switch to",
+        Verb::Media(MediaAction::Play) => "Play",
+        Verb::Media(MediaAction::Pause) => "Pause",
+        Verb::Media(MediaAction::Next) => "Next track on",
+        Verb::Media(MediaAction::Previous) => "Previous track on",
+        Verb::Volume(_) => "Change volume of",
         Verb::Arrange(WindowAction::Minimize) => "Minimize",
         Verb::Arrange(WindowAction::Maximize) => "Maximize",
         Verb::Arrange(WindowAction::Fullscreen) => "Full screen",
@@ -480,6 +553,7 @@ mod tests {
 
     use super::*;
     use crate::launcher::LaunchError;
+    use crate::media::{MediaError, Player, Status};
     use crate::stt::SttError;
 
     fn apps() -> Vec<AppEntry> {
@@ -496,6 +570,126 @@ mod tests {
             path: format!("{id}.desktop").into(),
         })
         .into()
+    }
+
+    /// Lists `players` and records what was sent.
+    #[derive(Default)]
+    struct FakeMedia {
+        players: Vec<Player>,
+        sent: RefCell<Vec<(String, MediaAction)>>,
+    }
+
+    impl MediaPlayer for FakeMedia {
+        fn players(&self) -> Result<Vec<Player>, MediaError> {
+            Ok(self.players.clone())
+        }
+
+        fn send(&self, bus_name: &str, action: MediaAction) -> Result<(), MediaError> {
+            self.sent.borrow_mut().push((bus_name.to_owned(), action));
+            Ok(())
+        }
+    }
+
+    #[derive(Default)]
+    struct FakeVolume {
+        fails: bool,
+        changes: RefCell<Vec<VolumeAction>>,
+    }
+
+    impl Volume for FakeVolume {
+        fn change(&self, action: VolumeAction) -> Result<(), LaunchError> {
+            self.changes.borrow_mut().push(action);
+            if self.fails {
+                Err(LaunchError::Timeout {
+                    program: "wpctl".into(),
+                    limit: Duration::from_secs(2),
+                })
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    fn player(bus: &str, identity: &str, entry: &str, status: Status) -> Player {
+        Player {
+            bus_name: bus.into(),
+            identity: identity.into(),
+            desktop_entry: Some(entry.into()),
+            status,
+        }
+    }
+
+    #[test]
+    fn media_without_an_app_uses_the_playing_player() {
+        let media = FakeMedia {
+            players: vec![player("a", "Spotify", "spotify", Status::Playing)],
+            ..FakeMedia::default()
+        };
+        let outcome = control_media(None, MediaAction::Pause, &media);
+        assert_eq!(outcome, Outcome::new(OK, "Paused Spotify"));
+        assert_eq!(*media.sent.borrow(), [("a".to_owned(), MediaAction::Pause)]);
+    }
+
+    #[test]
+    fn media_names_the_app_when_given() {
+        let media = FakeMedia {
+            players: vec![player("a", "Spotify", "spotify", Status::Playing)],
+            ..FakeMedia::default()
+        };
+        let app = AppEntry {
+            id: "spotify".into(),
+            name: "Spotify".into(),
+            generic_name: None,
+            keywords: Vec::new(),
+            path: "spotify.desktop".into(),
+        };
+        let outcome = control_media(Some(&app), MediaAction::Next, &media);
+        assert_eq!(outcome, Outcome::new(OK, "Next track on Spotify"));
+    }
+
+    #[test]
+    fn media_fails_when_nothing_plays() {
+        let media = FakeMedia::default();
+        let outcome = control_media(None, MediaAction::Pause, &media);
+        assert_eq!(outcome, Outcome::new(FAILED, "Nothing is playing"));
+    }
+
+    #[test]
+    fn media_fails_when_the_app_has_no_player() {
+        let media = FakeMedia {
+            players: vec![player("a", "Spotify", "spotify", Status::Playing)],
+            ..FakeMedia::default()
+        };
+        let app = apps().remove(0);
+        let outcome = control_media(Some(&app), MediaAction::Play, &media);
+        assert_eq!(outcome, Outcome::new(FAILED, "KCalc has no media player"));
+        assert!(media.sent.borrow().is_empty());
+    }
+
+    #[test]
+    fn volume_reports_each_action() {
+        let volume = FakeVolume::default();
+        assert_eq!(
+            change_volume(VolumeAction::Up, &volume),
+            Outcome::new(OK, "Volume up")
+        );
+        assert_eq!(
+            change_volume(VolumeAction::Mute, &volume),
+            Outcome::new(OK, "Muted")
+        );
+        assert_eq!(
+            *volume.changes.borrow(),
+            [VolumeAction::Up, VolumeAction::Mute]
+        );
+    }
+
+    #[test]
+    fn volume_failure_is_reported() {
+        let volume = FakeVolume {
+            fails: true,
+            ..FakeVolume::default()
+        };
+        assert_eq!(change_volume(VolumeAction::Down, &volume).code, FAILED);
     }
 
     #[derive(Default)]
@@ -644,6 +838,8 @@ mod tests {
                 arranger: &FakeArranger::new(Arranged::Done),
                 chooser: &FakeChooser::default(),
                 watcher: &FakeWatcher::default(),
+                media: &FakeMedia::default(),
+                volume: &FakeVolume::default(),
             },
             Ok(None),
         );
@@ -696,6 +892,8 @@ mod tests {
                 arranger: &arranger,
                 chooser: &FakeChooser::default(),
                 watcher,
+                media: &FakeMedia::default(),
+                volume: &FakeVolume::default(),
             },
             Ok(None),
         );
@@ -847,6 +1045,8 @@ mod tests {
                     before: vec!["{0}".into()],
                     ..FakeWatcher::default()
                 },
+                media: &FakeMedia::default(),
+                volume: &FakeVolume::default(),
             },
             this,
         );
@@ -950,6 +1150,8 @@ mod tests {
                 arranger: &FakeArranger::new(Arranged::Done),
                 chooser: &FakeChooser::default(),
                 watcher: &FakeWatcher::default(),
+                media: &FakeMedia::default(),
+                volume: &FakeVolume::default(),
             },
             focused("org.kde.kcalc"),
         );

@@ -22,9 +22,11 @@ use summon::config::{self, Config};
 use summon::focuser::KwinFocuser;
 use summon::index::AppEntry;
 use summon::launcher::KstartLauncher;
+use summon::media::MprisPlayer;
 use summon::notify::{DesktopNotifier, Notifier};
 use summon::stt::{self, Transcriber, WhisperTranscriber};
 use summon::vad::VadConfig;
+use summon::volume::WpctlVolume;
 use summon::watcher::KwinWatcher;
 use summon::{audio, cli, eval, index, ipc, prompt};
 
@@ -408,6 +410,8 @@ fn say(
             arranger: &KwinArranger,
             chooser: &NotificationChooser,
             watcher: &KwinWatcher,
+            media: &MprisPlayer,
+            volume: &WpctlVolume::default(),
         },
         this,
     )
