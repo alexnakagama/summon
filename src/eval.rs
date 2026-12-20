@@ -22,8 +22,8 @@ pub struct Action {
 #[derive(Debug, PartialEq, Eq)]
 pub struct Case {
     pub file: String,
-    /// `None` when nothing should happen.
-    pub expected: Option<Action>,
+    /// In order; empty when nothing should happen.
+    pub expected: Vec<Action>,
 }
 
 /// How a transcript compares with its label.
@@ -53,7 +53,7 @@ pub enum EvalError {
     Parse(Box<toml::de::Error>),
     #[error("no labels")]
     Empty,
-    #[error("label \"{label}\" of {file} does not name one command and app")]
+    #[error("label \"{label}\" of {file} does not name commands on known apps")]
     Label { file: String, label: String },
 }
 
@@ -74,51 +74,66 @@ pub fn parse_cases(
             if label.is_empty() {
                 return Ok(Case {
                     file,
-                    expected: None,
+                    expected: Vec::new(),
                 });
             }
-            let action =
-                command::parse(&label).and_then(|command| match target(command, apps, aliases) {
-                    (verb, Match::Confident(id)) => Some(Action { verb, id }),
-                    (_, Match::Ambiguous(_) | Match::None) => None,
-                });
-            match action {
-                Some(action) => Ok(Case {
-                    file,
-                    expected: Some(action),
-                }),
+            let actions = command::parse_all(&label).and_then(|commands| {
+                commands
+                    .into_iter()
+                    .map(|command| match target(command, apps, aliases) {
+                        (verb, Match::Confident(id)) => Some(Action { verb, id }),
+                        (_, Match::Ambiguous(_) | Match::None) => None,
+                    })
+                    .collect::<Option<Vec<_>>>()
+            });
+            match actions {
+                Some(expected) => Ok(Case { file, expected }),
                 None => Err(EvalError::Label { file, label }),
             }
         })
         .collect()
 }
 
-/// Scores what was heard. `expected` is `None` when nothing should happen.
+/// Scores what was heard. `expected` is empty when nothing should happen.
 pub fn judge(
     transcript: &str,
-    expected: Option<&Action>,
+    expected: &[Action],
     apps: &[AppEntry],
     aliases: &BTreeMap<String, String>,
 ) -> Verdict {
-    let nothing = if expected.is_none() {
+    let nothing = if expected.is_empty() {
         Verdict::Ok
     } else {
         Verdict::Missed
     };
-    let Some(command) = command::parse(transcript) else {
+    let Some(commands) = command::parse_all(transcript) else {
         return nothing;
     };
-    match target(command, apps, aliases) {
-        (verb, Match::Confident(id)) => {
-            let action = Action { verb, id };
-            if expected == Some(&action) {
-                Verdict::Ok
-            } else {
-                Verdict::Wrong
-            }
-        }
-        (_, Match::Ambiguous(_)) => Verdict::Asks,
-        (_, Match::None) => nothing,
+    let targets: Vec<_> = commands
+        .into_iter()
+        .map(|command| target(command, apps, aliases))
+        .collect();
+    // Nothing runs unless every name matches.
+    if targets.iter().any(|(_, found)| *found == Match::None) {
+        return nothing;
+    }
+    if targets
+        .iter()
+        .any(|(_, found)| matches!(found, Match::Ambiguous(_)))
+    {
+        return Verdict::Asks;
+    }
+    let heard: Vec<_> = targets
+        .into_iter()
+        .filter_map(|(verb, found)| match found {
+            Match::Confident(id) => Some(Action { verb, id }),
+            _ => None,
+        })
+        .collect();
+    if heard == expected {
+        Verdict::Ok
+    } else {
+        Verdict::Wrong
     }
 }
 
@@ -190,11 +205,11 @@ mod tests {
         .into()
     }
 
-    fn action(verb: Verb, id: &str) -> Option<Action> {
-        Some(Action {
+    fn action(verb: Verb, id: &str) -> Vec<Action> {
+        vec![Action {
             verb,
             id: id.into(),
-        })
+        }]
     }
 
     fn cases(toml: &str) -> Result<Vec<Case>, EvalError> {
@@ -209,7 +224,7 @@ mod tests {
         let expected = [
             ("a.wav", action(Verb::Open, "b.fire")),
             ("b.wav", action(Verb::Close, "org.kde.kcalc")),
-            ("c.wav", None),
+            ("c.wav", Vec::new()),
         ]
         .map(|(file, expected)| Case {
             file: file.into(),
@@ -236,8 +251,8 @@ mod tests {
         }
     }
 
-    fn verdict(transcript: &str, expected: Option<Action>) -> Verdict {
-        judge(transcript, expected.as_ref(), &apps(), &BTreeMap::new())
+    fn verdict(transcript: &str, expected: Vec<Action>) -> Verdict {
+        judge(transcript, &expected, &apps(), &BTreeMap::new())
     }
 
     #[test]
@@ -255,10 +270,14 @@ mod tests {
     #[test]
     fn scores_when_nothing_should_happen() {
         for transcript in ["", "hello there", "open zzz"] {
-            assert_eq!(verdict(transcript, None), Verdict::Ok, "{transcript:?}");
+            assert_eq!(
+                verdict(transcript, Vec::new()),
+                Verdict::Ok,
+                "{transcript:?}"
+            );
         }
-        assert_eq!(verdict("open firefox", None), Verdict::Wrong);
-        assert_eq!(verdict("open fire", None), Verdict::Asks);
+        assert_eq!(verdict("open firefox", Vec::new()), Verdict::Wrong);
+        assert_eq!(verdict("open fire", Vec::new()), Verdict::Asks);
     }
 
     #[test]
@@ -268,7 +287,7 @@ mod tests {
         assert_eq!(labelled[0].expected, close_this());
         assert_eq!(verdict("Close this.", close_this()), Verdict::Ok);
         assert_eq!(verdict("close kcalc", close_this()), Verdict::Wrong);
-        assert_eq!(verdict("close this", None), Verdict::Wrong);
+        assert_eq!(verdict("close this", Vec::new()), Verdict::Wrong);
     }
 
     #[test]
@@ -277,6 +296,42 @@ mod tests {
         let left = || cases(label).unwrap().remove(0).expected;
         assert_eq!(verdict("snap firefox left", left()), Verdict::Ok);
         assert_eq!(verdict("move firefox to the right", left()), Verdict::Wrong);
+    }
+
+    #[test]
+    fn chains_are_scored_in_order() {
+        let labelled = cases("\"a.wav\" = \"open firefox and close kcalc\"").unwrap();
+        let chain = || {
+            cases("\"a.wav\" = \"open firefox and close kcalc\"")
+                .unwrap()
+                .remove(0)
+                .expected
+        };
+        assert_eq!(labelled[0].expected.len(), 2);
+        assert_eq!(
+            verdict("open firefox then close kcalc", chain()),
+            Verdict::Ok
+        );
+        assert_eq!(
+            verdict("close kcalc and open firefox", chain()),
+            Verdict::Wrong
+        );
+        assert_eq!(verdict("open firefox", chain()), Verdict::Wrong);
+        assert_eq!(
+            verdict("open firefox and close fire", chain()),
+            Verdict::Asks
+        );
+        assert_eq!(
+            verdict("open firefox and close zzz", chain()),
+            Verdict::Missed
+        );
+        assert_eq!(
+            verdict("open firefox and close zzz", Vec::new()),
+            Verdict::Ok
+        );
+        let it = cases("\"a.wav\" = \"open firefox and move it left\"").unwrap();
+        assert_eq!(it[0].expected[1].id, "b.fire");
+        assert!(cases("\"a.wav\" = \"open firefox and close zzz\"").is_err());
     }
 
     fn scored(verdict: Verdict, ms: u64) -> Scored {

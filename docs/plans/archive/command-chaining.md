@@ -1,3 +1,5 @@
+Status: done 2026-12-20
+
 # Command chaining
 **Goal:** one utterance runs several commands in order: "close spotify and switch to kate", "open firefox and move it to the left".
 **ADR:** new 0017 at the end; replaces "One command per utterance" in [0006](../../decisions/0006-transcript-commands.md), extends [0012](../../decisions/0012-speech-eval.md) and [0015](../../decisions/0015-this-window.md)

@@ -18,3 +18,4 @@ pub mod notify;
 pub mod prompt;
 pub mod stt;
 pub mod vad;
+pub mod watcher;

@@ -70,12 +70,13 @@ arecord -f S16_LE -r 16000 -c 1 -d 3 models/samples/silence.wav
 ```
 
 Label each file in `models/samples/expected.toml`. Every command must name one installed app or say
-"this", and an empty string means nothing should happen:
+"this", and an empty string means nothing should happen. A label may chain commands (ADR 0017):
 
 ```toml
 "open-firefox.wav" = "open firefox"
 "switch-firefox.wav" = "switch to firefox"
 "close-this.wav" = "close this"
+"open-and-move.wav" = "open firefox and move it to the left"
 "silence.wav" = ""
 ```
 

@@ -25,6 +25,7 @@ use summon::launcher::KstartLauncher;
 use summon::notify::{DesktopNotifier, Notifier};
 use summon::stt::{self, Transcriber, WhisperTranscriber};
 use summon::vad::VadConfig;
+use summon::watcher::KwinWatcher;
 use summon::{audio, cli, eval, index, ipc, prompt};
 
 /// Offline launcher for KDE Plasma.
@@ -269,7 +270,7 @@ fn evaluate(
             Err(outcome) if outcome.code == cli::UNRECOGNIZED => String::new(),
             Err(outcome) => anyhow::bail!("{}: {}", case.file, outcome.message),
         };
-        let verdict = eval::judge(&heard, case.expected.as_ref(), apps, &config.aliases);
+        let verdict = eval::judge(&heard, &case.expected, apps, &config.aliases);
         let scored = eval::Scored {
             file: case.file,
             heard,
@@ -399,12 +400,15 @@ fn say(
         transcript,
         apps,
         &config.aliases,
-        &KstartLauncher::default(),
-        &KwinCloser,
-        &SystemdKiller,
-        &KwinFocuser,
-        &KwinArranger,
-        &NotificationChooser,
+        &cli::Tools {
+            launcher: &KstartLauncher::default(),
+            windows: &KwinCloser,
+            units: &SystemdKiller,
+            focuser: &KwinFocuser,
+            arranger: &KwinArranger,
+            chooser: &NotificationChooser,
+            watcher: &KwinWatcher,
+        },
         this,
     )
 }

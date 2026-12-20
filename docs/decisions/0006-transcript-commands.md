@@ -16,8 +16,9 @@ The word lists are constants, to be extended from real transcripts.
 spoken word can't discard unsaved work. ADR 0005 thresholds apply to both verbs.
 
 ## One command per utterance
-The app name is cut at "and", so "open firefox and close spotify" runs only the first command. An app
-with "and" in its name needs an alias without it.
+Replaced by [ADR 0017](0017-command-chaining.md): a transcript can now hold several commands.
+(Originally the app name was cut at "and", so "open firefox and close spotify" ran only the first
+command.)
 
 ## No wake word
 The KDE shortcut (ADR 0002) already marks intent.

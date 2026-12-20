@@ -6,13 +6,14 @@ use crate::active::ActiveWindow;
 use crate::arranger::{Arranged, WindowAction, WindowArranger};
 use crate::chooser::Chooser;
 use crate::closer::{CloseError, Target, UnitKiller, WindowCloser};
-use crate::command::{self, Object, Verb};
+use crate::command::{self, Command, Object, Verb};
 use crate::focuser::WindowFocuser;
 use crate::index::AppEntry;
 use crate::launcher::Launcher;
 use crate::matcher::{self, Match};
 use crate::stt::Transcriber;
 use crate::vad::End;
+use crate::watcher::WindowWatcher;
 
 /// Exit codes; 2 is left to clap for usage errors.
 pub const OK: u8 = 0;
@@ -23,7 +24,7 @@ pub const UNRECOGNIZED: u8 = 5;
 /// The daemon lost its socket. Not [`FAILED`], so systemd restarts it.
 pub const SOCKET_LOST: u8 = 6;
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Outcome {
     pub code: u8,
     pub message: String,
@@ -177,10 +178,9 @@ fn arrange_target(
 /// Runs `verb` on the window that had focus. Never sends SIGTERM and never asks.
 fn act_on_this(
     verb: Verb,
-    this: Result<Option<ActiveWindow>, CloseError>,
+    this: &Result<Option<ActiveWindow>, CloseError>,
     apps: &[AppEntry],
-    windows: &dyn WindowCloser,
-    arranger: &dyn WindowArranger,
+    tools: &Tools,
 ) -> Outcome {
     let no_window = || Outcome::new(FAILED, "No window to act on");
     let active = match this {
@@ -196,82 +196,186 @@ fn act_on_this(
         .map_or("this window", |app| &app.name);
     let target = Target::Window(&active.window);
     match verb {
-        Verb::Close => match windows.close_windows(target) {
+        Verb::Close => match tools.windows.close_windows(target) {
             Ok(0) => Outcome::new(FAILED, format!("{name} is no longer open")),
             Ok(_) => Outcome::new(OK, format!("Closing {name}")),
             Err(error) => Outcome::new(FAILED, format!("Cannot close {name}: {error}")),
         },
-        Verb::Arrange(action) => arrange_target(name, target, action, arranger),
-        // `command::parse` never pairs these with `Object::This`.
+        Verb::Arrange(action) => arrange_target(name, target, action, tools.arranger),
+        // `command::parse_all` never pairs these with `Object::This`.
         Verb::Open | Verb::Focus => no_window(),
     }
 }
 
-/// Parses a speech transcript and runs the command in it, if there is one.
-/// `this` is the window that had focus, used only when the command says "this".
-/// When the app name is ambiguous, `chooser` is asked which one was meant.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "one per side effect, faked in tests"
-)]
+/// The side effects `say` can have, each behind a trait so tests can fake it.
+pub struct Tools<'a> {
+    pub launcher: &'a dyn Launcher,
+    pub windows: &'a dyn WindowCloser,
+    pub units: &'a dyn UnitKiller,
+    pub focuser: &'a dyn WindowFocuser,
+    pub arranger: &'a dyn WindowArranger,
+    pub chooser: &'a dyn Chooser,
+    pub watcher: &'a dyn WindowWatcher,
+}
+
+/// Parses a speech transcript and runs the commands in it, in order.
+/// `this` is the window that had focus, used only when a command says "this".
+/// When an app name is ambiguous, `chooser` is asked which one was meant.
+///
+/// Every name is resolved before anything runs, so one unmatched name means nothing
+/// happens. The steps stop at the first one that isn't `OK`.
 pub fn say(
     transcript: &str,
     apps: &[AppEntry],
     aliases: &BTreeMap<String, String>,
-    launcher: &dyn Launcher,
-    windows: &dyn WindowCloser,
-    units: &dyn UnitKiller,
-    focuser: &dyn WindowFocuser,
-    arranger: &dyn WindowArranger,
-    chooser: &dyn Chooser,
+    tools: &Tools,
     this: Result<Option<ActiveWindow>, CloseError>,
 ) -> Outcome {
-    let Some(command) = command::parse(transcript) else {
+    let Some(commands) = command::parse_all(transcript) else {
         return Outcome::new(
             UNRECOGNIZED,
             format!("Didn't catch a command in \"{transcript}\""),
         );
     };
-    let query = match &command.object {
-        Object::App(query) => query,
-        Object::This => return act_on_this(command.verb, this, apps, windows, arranger),
-    };
-    let app = match resolve(query, apps, aliases) {
-        Ok(app) => app,
-        Err(Unresolved {
-            outcome,
-            candidates,
-        }) => {
-            if candidates.is_empty() {
-                return outcome;
-            }
-            let verb = match command.verb {
-                Verb::Open => "Open",
-                Verb::Close => "Close",
-                Verb::Focus => "Switch to",
-                Verb::Arrange(WindowAction::Minimize) => "Minimize",
-                Verb::Arrange(WindowAction::Maximize) => "Maximize",
-                Verb::Arrange(WindowAction::Fullscreen) => "Full screen",
-                Verb::Arrange(WindowAction::Restore) => "Restore",
-                Verb::Arrange(
-                    WindowAction::TileLeft
-                    | WindowAction::TileRight
-                    | WindowAction::MoveToDesktop(_),
-                ) => "Move",
-            };
-            let question = format!("{verb} which app for \"{query}\"?");
-            let picked = chooser.choose(&question, &candidates);
-            match picked.and_then(|index| candidates.get(index)) {
-                Some(app) => app,
-                None => return outcome,
-            }
+    let mut found: BTreeMap<&str, Result<&AppEntry, Unresolved<'_>>> = BTreeMap::new();
+    for command in &commands {
+        if let Object::App(query) = &command.object {
+            found
+                .entry(query)
+                .or_insert_with(|| resolve(query, apps, aliases));
         }
-    };
-    match command.verb {
-        Verb::Open => open_app(app, launcher),
-        Verb::Close => close_app(app, windows, units),
-        Verb::Focus => focus_app(app, focuser),
-        Verb::Arrange(action) => arrange_app(app, action, arranger),
+    }
+    // A name that matches nothing is reported before anyone is asked anything.
+    for unresolved in found.values().filter_map(|found| found.as_ref().err()) {
+        if unresolved.candidates.is_empty() {
+            return unresolved.outcome.clone();
+        }
+    }
+    let mut chosen: BTreeMap<&str, &AppEntry> = BTreeMap::new();
+    for command in &commands {
+        let Object::App(query) = &command.object else {
+            continue;
+        };
+        if chosen.contains_key(query.as_str()) {
+            continue;
+        }
+        let app = match &found[query.as_str()] {
+            Ok(app) => app,
+            Err(unresolved) => {
+                let question = format!(
+                    "{} which app for \"{query}\"?",
+                    question_verb(&command.verb)
+                );
+                let picked = tools.chooser.choose(&question, &unresolved.candidates);
+                match picked.and_then(|index| unresolved.candidates.get(index)) {
+                    Some(app) => app,
+                    None => return unresolved.outcome.clone(),
+                }
+            }
+        };
+        chosen.insert(query, app);
+    }
+    let mut messages = Vec::new();
+    let mut code = OK;
+    // Windows an app had before it was opened, for apps a later step uses.
+    let mut waiting: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+    // The window each of those opens produced; `None` when it showed none.
+    let mut opened: BTreeMap<&str, Option<String>> = BTreeMap::new();
+    for (index, command) in commands.iter().enumerate() {
+        let verb = command.verb.clone();
+        let outcome = match &command.object {
+            Object::App(query) => {
+                let app = chosen[query.as_str()];
+                let id = app.id.as_str();
+                let mut new_window = None;
+                let mut early = None;
+                if let Some(before) = waiting.remove(id) {
+                    match tools.watcher.wait_for_new(id, &before) {
+                        Ok(Some(window)) => new_window = Some(window),
+                        Ok(None) if before.is_empty() => {
+                            early = Some(Outcome::new(
+                                FAILED,
+                                format!("{} didn't open a window", app.name),
+                            ));
+                        }
+                        Ok(None) => {}
+                        Err(error) => {
+                            early = Some(Outcome::new(
+                                FAILED,
+                                format!("Cannot watch {}: {error}", app.name),
+                            ));
+                        }
+                    }
+                    opened.insert(id, new_window);
+                }
+                if let Some(outcome) = early {
+                    outcome
+                } else {
+                    let uses_later = |later: &Command| matches!(&later.object, Object::App(q) if chosen[q.as_str()].id == app.id);
+                    let watch = verb == Verb::Open && commands[index + 1..].iter().any(uses_later);
+                    let before = if watch {
+                        match tools.watcher.windows(id) {
+                            Ok(before) => Some(before),
+                            Err(error) => {
+                                messages.push(format!("Cannot watch {}: {error}", app.name));
+                                code = FAILED;
+                                break;
+                            }
+                        }
+                    } else {
+                        None
+                    };
+                    let new_window = opened.get(id).and_then(|window| window.as_deref());
+                    let outcome = match (&verb, new_window) {
+                        (Verb::Arrange(action), Some(window)) => arrange_target(
+                            &app.name,
+                            Target::Window(window),
+                            *action,
+                            tools.arranger,
+                        ),
+                        _ => run_on_app(verb, app, tools),
+                    };
+                    if let Some(before) = before
+                        && outcome.code == OK
+                    {
+                        waiting.insert(id, before);
+                    }
+                    outcome
+                }
+            }
+            Object::This => act_on_this(verb, &this, apps, tools),
+        };
+        messages.push(outcome.message);
+        code = outcome.code;
+        if code != OK {
+            break;
+        }
+    }
+    Outcome::new(code, messages.join("; "))
+}
+
+fn run_on_app(verb: Verb, app: &AppEntry, tools: &Tools) -> Outcome {
+    match verb {
+        Verb::Open => open_app(app, tools.launcher),
+        Verb::Close => close_app(app, tools.windows, tools.units),
+        Verb::Focus => focus_app(app, tools.focuser),
+        Verb::Arrange(action) => arrange_app(app, action, tools.arranger),
+    }
+}
+
+/// How a verb starts the question asked about an ambiguous name.
+fn question_verb(verb: &Verb) -> &'static str {
+    match verb {
+        Verb::Open => "Open",
+        Verb::Close => "Close",
+        Verb::Focus => "Switch to",
+        Verb::Arrange(WindowAction::Minimize) => "Minimize",
+        Verb::Arrange(WindowAction::Maximize) => "Maximize",
+        Verb::Arrange(WindowAction::Fullscreen) => "Full screen",
+        Verb::Arrange(WindowAction::Restore) => "Restore",
+        Verb::Arrange(
+            WindowAction::TileLeft | WindowAction::TileRight | WindowAction::MoveToDesktop(_),
+        ) => "Move",
     }
 }
 
@@ -532,15 +636,125 @@ mod tests {
             transcript,
             &apps(),
             &BTreeMap::new(),
-            &launcher,
-            windows,
-            &units,
-            &FakeFocuser::default(),
-            &FakeArranger::new(Arranged::Done),
-            &FakeChooser::default(),
+            &Tools {
+                launcher: &launcher,
+                windows,
+                units: &units,
+                focuser: &FakeFocuser::default(),
+                arranger: &FakeArranger::new(Arranged::Done),
+                chooser: &FakeChooser::default(),
+                watcher: &FakeWatcher::default(),
+            },
             Ok(None),
         );
         (outcome, launcher.0.into_inner())
+    }
+
+    /// Lists `before` for any app and answers `new` once asked to wait.
+    #[derive(Default)]
+    struct FakeWatcher {
+        before: Vec<String>,
+        new: Option<String>,
+        list_fails: bool,
+        waits: Cell<u32>,
+    }
+
+    impl WindowWatcher for FakeWatcher {
+        fn windows(&self, _: &str) -> Result<Vec<String>, CloseError> {
+            if self.list_fails {
+                return Err(unavailable());
+            }
+            Ok(self.before.clone())
+        }
+
+        fn wait_for_new(&self, _: &str, _: &[String]) -> Result<Option<String>, CloseError> {
+            self.waits.set(self.waits.get() + 1);
+            Ok(self.new.clone())
+        }
+    }
+
+    /// Runs `transcript` and returns the outcome, what was launched and arranged.
+    fn chain(
+        transcript: &str,
+        watcher: &FakeWatcher,
+    ) -> (Outcome, Vec<String>, Vec<(String, WindowAction)>) {
+        let launcher = FakeLauncher::default();
+        let arranger = FakeArranger::new(Arranged::Done);
+        let units = FakeUnits {
+            running: 0,
+            calls: Cell::new(0),
+        };
+        let outcome = say(
+            transcript,
+            &apps(),
+            &BTreeMap::new(),
+            &Tools {
+                launcher: &launcher,
+                windows: &FakeWindows(Cell::new(Some(Ok(1)))),
+                units: &units,
+                focuser: &FakeFocuser::default(),
+                arranger: &arranger,
+                chooser: &FakeChooser::default(),
+                watcher,
+            },
+            Ok(None),
+        );
+        (
+            outcome,
+            launcher.0.into_inner(),
+            arranger.arranged.into_inner(),
+        )
+    }
+
+    #[test]
+    fn a_step_after_an_open_acts_on_the_new_window() {
+        let watcher = FakeWatcher {
+            new: Some("{9}".into()),
+            ..FakeWatcher::default()
+        };
+        let (outcome, launched, arranged) = chain("open kcalc and move it to the left", &watcher);
+        assert_eq!(outcome.code, OK);
+        assert_eq!(launched, ["org.kde.kcalc"]);
+        assert_eq!(arranged, [("{9}".to_owned(), WindowAction::TileLeft)]);
+        assert_eq!(watcher.waits.get(), 1);
+    }
+
+    #[test]
+    fn no_new_window_falls_back_to_the_app_only_if_it_had_windows() {
+        let running = FakeWatcher {
+            before: vec!["{1}".into()],
+            ..FakeWatcher::default()
+        };
+        let (outcome, _, arranged) = chain("open kcalc and maximize it", &running);
+        assert_eq!(outcome.code, OK);
+        assert_eq!(
+            arranged,
+            [("org.kde.kcalc".to_owned(), WindowAction::Maximize)]
+        );
+
+        let (outcome, launched, arranged) =
+            chain("open kcalc and maximize it", &FakeWatcher::default());
+        assert_eq!(outcome.code, FAILED);
+        assert!(outcome.message.ends_with("KCalc didn't open a window"));
+        assert_eq!(launched.len(), 1);
+        assert!(arranged.is_empty());
+    }
+
+    #[test]
+    fn a_failed_listing_opens_nothing_and_a_single_open_never_watches() {
+        let broken = FakeWatcher {
+            list_fails: true,
+            ..FakeWatcher::default()
+        };
+        let (outcome, launched, _) = chain("open kcalc and maximize it", &broken);
+        assert_eq!(outcome.code, FAILED);
+        assert!(launched.is_empty());
+
+        let (outcome, launched, _) = chain("open kcalc and maximize firefox", &broken);
+        assert_eq!(outcome.code, OK);
+        assert_eq!(launched, ["org.kde.kcalc"]);
+        let (outcome, _, _) = chain("open kcalc", &broken);
+        assert_eq!(outcome.code, OK);
     }
 
     /// Picks the option with the id `pick`, and records the questions.
@@ -621,12 +835,19 @@ mod tests {
             transcript,
             &apps(),
             &BTreeMap::new(),
-            &launcher,
-            &windows,
-            &units,
-            &focuser,
-            &arranger,
-            &chooser,
+            &Tools {
+                launcher: &launcher,
+                windows: &windows,
+                units: &units,
+                focuser: &focuser,
+                arranger: &arranger,
+                chooser: &chooser,
+                // The app already had a window, so steps after an open fall back to it.
+                watcher: &FakeWatcher {
+                    before: vec!["{0}".into()],
+                    ..FakeWatcher::default()
+                },
+            },
             this,
         );
         assert_eq!(units.calls.get(), 0);
@@ -721,12 +942,15 @@ mod tests {
             "close this",
             &apps(),
             &BTreeMap::new(),
-            &FakeLauncher::default(),
-            &FakeWindows(Cell::new(Some(Ok(0)))),
-            &units,
-            &FakeFocuser::default(),
-            &FakeArranger::new(Arranged::Done),
-            &FakeChooser::default(),
+            &Tools {
+                launcher: &FakeLauncher::default(),
+                windows: &FakeWindows(Cell::new(Some(Ok(0)))),
+                units: &units,
+                focuser: &FakeFocuser::default(),
+                arranger: &FakeArranger::new(Arranged::Done),
+                chooser: &FakeChooser::default(),
+                watcher: &FakeWatcher::default(),
+            },
             focused("org.kde.kcalc"),
         );
         assert_eq!(outcome, Outcome::new(FAILED, "KCalc is no longer open"));
@@ -893,6 +1117,50 @@ mod tests {
             let said = say_choosing(transcript, Some("b.fire"));
             assert!(said.questions.is_empty(), "{transcript:?}");
         }
+    }
+
+    #[test]
+    fn say_runs_a_chain_in_order() {
+        let said = say_choosing("open kcalc and then maximize it and close it", None);
+        assert_eq!(said.launched, ["org.kde.kcalc"]);
+        assert_eq!(
+            said.arranged,
+            [("org.kde.kcalc".to_owned(), WindowAction::Maximize)]
+        );
+        assert_eq!(said.closed, ["org.kde.kcalc"]);
+        assert_eq!(said.outcome.code, OK);
+        assert_eq!(
+            said.outcome.message,
+            "Opening KCalc; Maximizing KCalc; Closing KCalc (1 window)"
+        );
+    }
+
+    #[test]
+    fn say_runs_nothing_if_any_name_is_unmatched() {
+        let said = say_choosing("open kcalc and close zzz", Some("b.fire"));
+        assert_eq!(said.outcome.code, NO_MATCH);
+        assert!(said.launched.is_empty() && said.questions.is_empty());
+        let said = say_choosing("open fire and close zzz", Some("b.fire"));
+        assert_eq!(said.outcome.code, NO_MATCH);
+        assert!(said.launched.is_empty() && said.questions.is_empty());
+    }
+
+    #[test]
+    fn say_asks_once_per_distinct_name_and_runs_nothing_if_declined() {
+        let said = say_choosing("open fire and move it left", Some("b.fire"));
+        assert_eq!(said.questions, ["Open which app for \"fire\"?"]);
+        assert_eq!(said.launched, ["b.fire"]);
+        assert_eq!(said.arranged[0].0, "b.fire");
+        let said = say_choosing("open kcalc and close fire", None);
+        assert_eq!(said.outcome.code, AMBIGUOUS);
+        assert!(said.launched.is_empty() && said.closed.is_empty());
+    }
+
+    #[test]
+    fn say_stops_at_the_first_failed_step() {
+        let said = say_focusing("switch to kcalc and open firefox", None, false);
+        assert_eq!(said.outcome, Outcome::new(FAILED, "KCalc is not running"));
+        assert!(said.launched.is_empty());
     }
 
     #[test]

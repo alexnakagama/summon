@@ -26,7 +26,7 @@ const FILLER: &[&str] = &[
     "uh", "um", "please", "could", "can", "you", "would", "hey", "summon", "the", "app",
 ];
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Verb {
     Open,
     Close,
@@ -38,7 +38,7 @@ pub enum Verb {
 const THIS: &[&str] = &["this", "this window", "this one"];
 
 /// What the verb acts on.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Object {
     /// The spoken app name, still to be matched.
     App(String),
@@ -46,16 +46,15 @@ pub enum Object {
     This,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Command {
     pub verb: Verb,
     pub object: Object,
 }
 
-/// The first verb and the words after it, up to "and". `None` if either is missing,
-/// or if a move verb has no place at the end.
-pub fn parse(transcript: &str) -> Option<Command> {
-    let mut words = transcript
+/// The lowercase words of `transcript`, without punctuation or filler.
+fn tokens(transcript: &str) -> Vec<String> {
+    transcript
         .split_whitespace()
         .map(|word| {
             word.chars()
@@ -64,26 +63,98 @@ pub fn parse(transcript: &str) -> Option<Command> {
                 .to_lowercase()
         })
         .filter(|word| !word.is_empty() && !FILLER.contains(&word.as_str()))
-        .peekable();
-    let verb = loop {
-        let word = words.next()?;
-        if word == "go" && words.peek().is_some_and(|next| next == "to") {
-            break Some(Verb::Focus);
-        }
-        if word == "full" && words.next_if(|next| next == "screen").is_some() {
-            break Some(Verb::Arrange(WindowAction::Fullscreen));
-        }
-        if MOVE_VERBS.contains(&word.as_str()) {
-            break None;
-        }
-        if let Some(verb) = verb(&word) {
-            break Some(verb);
-        }
-    };
-    if verb == Some(Verb::Focus) {
-        words.next_if(|word| FOCUS_LINKS.contains(&word.as_str()));
+        .collect()
+}
+
+/// Whether a command can start at `words[at]`: "go" and "full" only as "go to" and "full screen".
+fn starts_command(words: &[String], at: usize) -> bool {
+    let next = words.get(at + 1).map(String::as_str);
+    match words[at].as_str() {
+        "go" => next == Some("to"),
+        "full" => next == Some("screen"),
+        word => MOVE_VERBS.contains(&word) || verb(word).is_some(),
     }
-    let mut rest = words.take_while(|word| word != "and").collect::<Vec<_>>();
+}
+
+/// Every command in the transcript, in order, split at "and", "then" or "and then" when a
+/// command verb follows. `None` if any part is incomplete. Never returns an empty list.
+/// "it" stands for the object of the command before it.
+pub fn parse_all(transcript: &str) -> Option<Vec<Command>> {
+    let mut words = tokens(transcript);
+    while words
+        .last()
+        .is_some_and(|word| word == "and" || word == "then")
+    {
+        words.pop();
+    }
+    let mut commands: Vec<Command> = Vec::new();
+    let mut start = 0;
+    let mut at = 0;
+    while at <= words.len() {
+        let connector = if at == words.len() {
+            Some(0)
+        } else {
+            let then = words[at] == "and" && words.get(at + 1).is_some_and(|w| w == "then");
+            if then && at + 2 < words.len() && starts_command(&words, at + 2) {
+                Some(2)
+            } else if (words[at] == "and" || words[at] == "then")
+                && at + 1 < words.len()
+                && starts_command(&words, at + 1)
+            {
+                Some(1)
+            } else {
+                None
+            }
+        };
+        let Some(skip) = connector else {
+            at += 1;
+            continue;
+        };
+        let mut command = parse_part(&words[start..at])?;
+        if let (Object::App(name), Some(previous)) = (&command.object, commands.last())
+            && name == "it"
+        {
+            command.object = previous.object.clone();
+            if command.object == Object::This
+                && !matches!(command.verb, Verb::Close | Verb::Arrange(_))
+            {
+                return None;
+            }
+        }
+        commands.push(command);
+        at += skip.max(1);
+        start = at;
+    }
+    Some(commands)
+}
+
+/// One command from the words between two connectors, skipping words before its verb.
+fn parse_part(words: &[String]) -> Option<Command> {
+    let mut at = 0;
+    let verb = loop {
+        let word = words.get(at)?;
+        if starts_command(words, at) {
+            if word == "go" || word == "full" {
+                at += 1;
+                if word == "full" {
+                    at += 1;
+                    break Some(Verb::Arrange(WindowAction::Fullscreen));
+                }
+                break Some(Verb::Focus);
+            }
+            at += 1;
+            break verb(word);
+        }
+        at += 1;
+    };
+    if verb == Some(Verb::Focus)
+        && words
+            .get(at)
+            .is_some_and(|w| FOCUS_LINKS.contains(&w.as_str()))
+    {
+        at += 1;
+    }
+    let mut rest = words[at..].to_vec();
     let verb = match verb {
         Some(verb) => verb,
         None => Verb::Arrange(take_place(&mut rest)?),
@@ -164,6 +235,11 @@ fn verb(word: &str) -> Option<Verb> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The first command of a transcript.
+    fn parse(transcript: &str) -> Option<Command> {
+        parse_all(transcript)?.into_iter().next()
+    }
 
     fn command(verb: Verb, app: &str) -> Option<Command> {
         Some(Command {
@@ -404,6 +480,95 @@ mod tests {
             "...",
         ] {
             assert_eq!(parse(transcript), None, "{transcript:?}");
+        }
+    }
+
+    fn all(transcript: &str) -> Vec<(Verb, Object)> {
+        parse_all(transcript)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|c| (c.verb, c.object))
+            .collect()
+    }
+
+    fn app(verb: Verb, name: &str) -> (Verb, Object) {
+        (verb, Object::App(name.into()))
+    }
+
+    #[test]
+    fn chains_split_at_a_connector_before_a_verb() {
+        let expected = vec![app(Verb::Close, "spotify"), app(Verb::Focus, "kate")];
+        for spoken in [
+            "close spotify and switch to kate",
+            "close spotify then switch to kate",
+            "Close Spotify, and then go to Kate.",
+        ] {
+            assert_eq!(all(spoken), expected, "{spoken:?}");
+        }
+        assert_eq!(all("close spotify and"), vec![app(Verb::Close, "spotify")]);
+        assert_eq!(all("open kate and then"), vec![app(Verb::Open, "kate")]);
+    }
+
+    #[test]
+    fn names_with_and_stay_whole() {
+        assert_eq!(
+            all("open tom and jerry"),
+            vec![app(Verb::Open, "tom and jerry")]
+        );
+        assert_eq!(
+            all("open tom and jerry and close kate"),
+            vec![app(Verb::Open, "tom and jerry"), app(Verb::Close, "kate")]
+        );
+    }
+
+    #[test]
+    fn go_and_full_start_a_part_only_as_a_phrase() {
+        assert_eq!(
+            all("open kate and go to firefox and full screen it"),
+            vec![
+                app(Verb::Open, "kate"),
+                app(Verb::Focus, "firefox"),
+                app(Verb::Arrange(WindowAction::Fullscreen), "firefox"),
+            ]
+        );
+        assert_eq!(all("open kate and go firefox").len(), 1);
+        assert_eq!(
+            all("open kate and full")[0],
+            app(Verb::Open, "kate and full")
+        );
+    }
+
+    #[test]
+    fn it_is_the_previous_object() {
+        assert_eq!(
+            all("open firefox and move it to the left"),
+            vec![
+                app(Verb::Open, "firefox"),
+                app(Verb::Arrange(WindowAction::TileLeft), "firefox"),
+            ]
+        );
+        assert_eq!(
+            all("close this and maximize it"),
+            vec![
+                (Verb::Close, Object::This),
+                (Verb::Arrange(WindowAction::Maximize), Object::This),
+            ]
+        );
+        assert_eq!(parse_all("close this and open it"), None);
+        assert_eq!(parse_all("close this and switch to it"), None);
+        assert_eq!(all("open it"), vec![app(Verb::Open, "it")]);
+    }
+
+    #[test]
+    fn one_bad_part_spoils_the_chain() {
+        for spoken in [
+            "move kate and put it left",
+            "open kate and move it",
+            "open kate and close",
+            "",
+            "and",
+        ] {
+            assert_eq!(parse_all(spoken), None, "{spoken:?}");
         }
     }
 }

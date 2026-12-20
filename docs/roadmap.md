@@ -27,3 +27,4 @@
 - [x] Window control: minimize, maximize, full screen, restore (ADR 0014)
 - [x] Act on the focused window: "close this", "maximize this" (ADR 0015)
 - [x] Window placement: left or right half, or another desktop: "move this to the left" (ADR 0016)
+- [x] Command chaining: "close spotify and switch to kate" (ADR 0017)
