@@ -131,13 +131,26 @@ pub fn resample(input: &[f32], from_hz: u32, to_hz: u32) -> Vec<f32> {
 
 /// Reads from `src` until the utterance is over.
 pub fn record(src: &mut dyn AudioSource, cfg: VadConfig) -> Result<(Vec<f32>, End), AudioError> {
+    record_until(src, cfg, &mut || false)
+}
+
+/// Like [`record`], but also ends as soon as `stop` returns true (checked after each chunk).
+/// A stop is treated like the stream ending: speech heard counts as silence, else no speech.
+pub fn record_until(
+    src: &mut dyn AudioSource,
+    cfg: VadConfig,
+    stop: &mut dyn FnMut() -> bool,
+) -> Result<(Vec<f32>, End), AudioError> {
     let mut endpointer = Endpointer::new(cfg);
     while let Some(chunk) = src.read(READ_TIMEOUT)? {
         if let Some(end) = endpointer.push(&chunk) {
             return Ok((endpointer.into_samples(), end));
         }
+        if stop() {
+            break;
+        }
     }
-    // The stream ended first.
+    // The stream ended first, or a stop was requested.
     let samples = endpointer.into_samples();
     let end = if samples.is_empty() {
         End::NoSpeech
@@ -196,6 +209,36 @@ mod tests {
         let (samples, end) = run(source(&[(0.0, 5)])).unwrap();
         assert_eq!(end, End::NoSpeech);
         assert!(samples.is_empty());
+    }
+
+    #[test]
+    fn a_stop_mid_speech_counts_as_silence() {
+        let mut src = source(&[(0.0, 5), (0.2, 10), (0.2, 10)]);
+        let mut chunks = 0;
+        let (samples, end) = record_until(&mut src, VadConfig::default(), &mut || {
+            chunks += 1;
+            chunks == 8
+        })
+        .unwrap();
+        assert_eq!(end, End::Silence);
+        assert!(!samples.is_empty());
+        assert!(!src.0.is_empty(), "kept reading after the stop");
+    }
+
+    #[test]
+    fn a_stop_before_speech_is_no_speech() {
+        let mut src = source(&[(0.0, 10)]);
+        let (samples, end) = record_until(&mut src, VadConfig::default(), &mut || true).unwrap();
+        assert_eq!(end, End::NoSpeech);
+        assert!(samples.is_empty());
+    }
+
+    #[test]
+    fn a_stop_that_never_fires_keeps_silence_endpointing() {
+        let mut src = source(&[(0.0, 5), (0.2, 8), (0.0, 30)]);
+        let (_, end) = record_until(&mut src, VadConfig::default(), &mut || false).unwrap();
+        assert_eq!(end, End::Silence);
+        assert!(!src.0.is_empty());
     }
 
     #[test]

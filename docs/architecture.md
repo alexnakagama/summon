@@ -18,7 +18,7 @@ and `summon move <app> --to <place>` do with `arranger`; `summon say <text>` run
 speech (a chain runs in order, all or nothing before acting, ADR 0017), and `summon transcribe <file.wav>` runs `stt` before that. `summon listen` records with `audio` and `vad`
 instead of reading a file. When a command says "this" ("close this"), it acts on the window `active`
 captured, at the start of recording for `listen` and the daemon (ADR 0015). `summon daemon` runs the same pipeline once per `summon trigger`, with the
-model loaded once (ADR 0009). `summon eval <dir>` runs `stt → command → matcher` on labelled recordings
+model loaded once (ADR 0009); a second trigger while recording ends it at once (ADR 0020). `summon eval <dir>` runs `stt → command → matcher` on labelled recordings
 and only scores the result (ADR 0012). `src/main.rs` only parses arguments and wires the modules up.
 
 ## Modules

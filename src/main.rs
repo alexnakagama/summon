@@ -224,7 +224,16 @@ fn run(command: Command) -> anyhow::Result<u8> {
             // Loaded before the mic opens, so nobody talks during the model load.
             let transcriber = WhisperTranscriber::load(&resolve_model(model, &config)?)?;
             let cue = || eprintln!("Listening…");
-            match listen_once(&transcriber, &apps, &config, dry_run, save.as_deref(), cue)? {
+            let mut never = || false;
+            match listen_once(
+                &transcriber,
+                &apps,
+                &config,
+                dry_run,
+                save.as_deref(),
+                cue,
+                &mut never,
+            )? {
                 Some(outcome) => outcome,
                 None => return Ok(cli::OK),
             }
@@ -304,8 +313,22 @@ fn serve(listener: &UnixListener, transcriber: &dyn Transcriber) -> io::Result<I
         ipc::wait_for_trigger(listener)?;
         // Re-read every time, so new apps and aliases work without a restart.
         let apps = index::scan(&index::default_dirs());
+        let mut stop = || {
+            ipc::poll_trigger(listener).unwrap_or_else(|error| {
+                eprintln!("cannot poll the socket: {error}");
+                false
+            })
+        };
         let result = load_config().and_then(|config| {
-            listen_once(transcriber, &apps, &config, false, None, listening_cue)
+            listen_once(
+                transcriber,
+                &apps,
+                &config,
+                false,
+                None,
+                listening_cue,
+                &mut stop,
+            )
         });
         match result {
             Ok(Some(outcome)) => report(&outcome.message),
@@ -327,7 +350,7 @@ fn listening_cue() {
     let shown = Notification::new()
         .appname("summon")
         .summary("summon")
-        .body("Listening…")
+        .body("Listening… press again to stop")
         .hint(Hint::Transient(true))
         // The VAD cap on a recording.
         .timeout(Timeout::Milliseconds(6000))
@@ -338,7 +361,7 @@ fn listening_cue() {
 }
 
 /// Records one command from the microphone and runs it. `None` after a dry run.
-/// `cue` runs once the mic is open.
+/// `cue` runs once the mic is open; recording ends early when `stop` returns true.
 fn listen_once(
     transcriber: &dyn Transcriber,
     apps: &[AppEntry],
@@ -346,12 +369,13 @@ fn listen_once(
     dry_run: bool,
     save: Option<&Path>,
     cue: impl FnOnce(),
+    stop: &mut dyn FnMut() -> bool,
 ) -> anyhow::Result<Option<cli::Outcome>> {
     // Now, as focus can move while the user talks. On a thread, so the mic isn't delayed.
     let capture = thread::spawn(active::capture);
     let mut mic = MicSource::open_default()?;
     cue();
-    let (samples, end) = audio::record(&mut mic, VadConfig::default())?;
+    let (samples, end) = audio::record_until(&mut mic, VadConfig::default(), stop)?;
     drop(mic);
     // Saved first, so a failed transcription still leaves the sample.
     if let Some(path) = save {

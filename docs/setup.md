@@ -48,7 +48,7 @@ systemctl --user enable --now summon
 Get the speech model as above, and bind `/usr/bin/summon trigger` as below.
 
 ## Daemon and shortcut
-`summon daemon` keeps the model loaded, and `summon trigger` makes it record one command. Run the
+`summon daemon` keeps the model loaded, and `summon trigger` makes it record one command; press it again to stop recording and run it at once. Run the
 daemon as a systemd user service. From the repository:
 
 ```sh

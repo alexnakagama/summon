@@ -30,3 +30,4 @@
 - [x] Command chaining: "close spotify and switch to kate" (ADR 0017)
 - [x] Media and volume: "pause", "next song", "volume up", "mute" (ADR 0018)
 - [x] CI and RPM releases on GitHub Actions (ADR 0019)
+- [x] Toggle trigger: press again to stop recording (ADR 0020)

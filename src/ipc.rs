@@ -80,6 +80,21 @@ fn is_trigger(stream: UnixStream) -> bool {
         && line == MESSAGE
 }
 
+/// Accepts every queued connection without blocking; true if any of them is a trigger.
+pub fn poll_trigger(listener: &UnixListener) -> io::Result<bool> {
+    listener.set_nonblocking(true)?;
+    let mut found = false;
+    let polled = loop {
+        match listener.accept() {
+            Ok((stream, _)) => found |= is_trigger(stream),
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => break Ok(found),
+            Err(e) => break Err(e),
+        }
+    };
+    listener.set_nonblocking(false)?;
+    polled
+}
+
 /// Drops every connection already queued, so stale triggers are not replayed.
 pub fn discard_pending(listener: &UnixListener) -> io::Result<()> {
     listener.set_nonblocking(true)?;
@@ -128,6 +143,37 @@ mod tests {
         send_trigger(&path).unwrap();
         wait_for_trigger(&listener).unwrap();
         assert!(!has_pending(&listener));
+    }
+
+    #[test]
+    fn a_queued_trigger_is_polled() {
+        let (_dir, path) = temp_socket("poll");
+        let listener = bind(&path).unwrap();
+        send_trigger(&path).unwrap();
+        assert!(poll_trigger(&listener).unwrap());
+        assert!(!has_pending(&listener));
+        send_trigger(&path).unwrap();
+        wait_for_trigger(&listener).unwrap();
+    }
+
+    #[test]
+    fn polling_with_nothing_queued_is_false() {
+        let (_dir, path) = temp_socket("poll-empty");
+        let listener = bind(&path).unwrap();
+        assert!(!poll_trigger(&listener).unwrap());
+        send_trigger(&path).unwrap();
+        wait_for_trigger(&listener).unwrap();
+    }
+
+    #[test]
+    fn junk_clients_do_not_stop() {
+        let (_dir, path) = temp_socket("poll-junk");
+        let listener = bind(&path).unwrap();
+        let mut junk = UnixStream::connect(&path).unwrap();
+        junk.write_all(b"hello\n").unwrap();
+        assert!(!poll_trigger(&listener).unwrap());
+        send_trigger(&path).unwrap();
+        wait_for_trigger(&listener).unwrap();
     }
 
     #[test]

@@ -1,3 +1,5 @@
+Status: done 2026-12-21
+
 # Toggle trigger: press to start, press again to stop
 **Goal:** While the daemon is recording, a second `summon trigger` ends the recording at once and the
 command runs on what was captured. VAD silence and the max-length cap still end it on their own.
