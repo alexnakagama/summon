@@ -15,6 +15,8 @@
   <img alt="Offline" src="https://img.shields.io/badge/network-none-2de2c4">
 </p>
 
+https://github.com/user-attachments/assets/f36c8292-64ef-464c-80f1-cceeb60724ba
+
 ## Why
 
 Reaching for the mouse to launch, find or tidy a window is slow. summon listens when you press a
