@@ -1,0 +1,3 @@
+Stop clicking. Start talking. summon is an offline voice launcher for KDE Plasma: "open firefox", "move this to the left", "close spotify and switch to kate". Speech runs on a local whisper model, so nothing leaves your machine.
+
+github.com/alexnakagama/summon
