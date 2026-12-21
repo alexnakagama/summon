@@ -16,6 +16,7 @@ Offline voice launcher for KDE Plasma (Wayland) on Fedora: say "open firefox", "
 - "This window": KWin script captures the focused window when listening starts (ADR 0015)
 - Closing: KWin script over D-Bus (zbus); fallback SIGTERM to `app-<id>@*` systemd units
 - Feedback: notify-rust desktop notifications
+- Releases: GitHub Actions builds an RPM on a `v*` tag (ADR 0019)
 
 Status: text CLI, speech-to-text, mic capture and the daemon + trigger are built; not yet tried with a real microphone. See [docs/roadmap.md](docs/roadmap.md) for what is built vs planned.
 

@@ -36,6 +36,17 @@ that had focus when recording started. With `summon say` from a terminal, that i
 "move", "put", "send" or "snap" place a window: "move this to the left", "put firefox on the right",
 "move firefox to desktop two". Typed: `summon move firefox --to left` (or `right`, or a desktop number).
 
+## Install from a release
+Download the RPM from the GitHub Releases page (Fedora, x86_64), then:
+
+```sh
+sha256sum -c SHA256SUMS
+sudo dnf install ./summon-*.x86_64.rpm
+systemctl --user enable --now summon
+```
+
+Get the speech model as above, and bind `/usr/bin/summon trigger` as below.
+
 ## Daemon and shortcut
 `summon daemon` keeps the model loaded, and `summon trigger` makes it record one command. Run the
 daemon as a systemd user service. From the repository:

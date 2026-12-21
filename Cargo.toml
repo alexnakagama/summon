@@ -2,6 +2,9 @@
 name = "summon"
 version = "0.1.0"
 edition = "2024"
+description = "Offline voice launcher for KDE Plasma"
+license = "MIT"
+repository = "https://github.com/alexnakagama/summon"
 
 [dependencies]
 anyhow = "1.0.105"
@@ -17,3 +20,14 @@ toml = "1.2.3"
 wait-timeout = "0.2.1"
 whisper-rs = "0.16.0"
 zbus = "6"
+
+# `cargo generate-rpm` (ADR 0019). The speech model is not packaged: see docs/setup.md.
+[package.metadata.generate-rpm]
+assets = [
+  { source = "target/release/summon", dest = "/usr/bin/summon", mode = "755" },
+  { source = "packaging/rpm/summon.service", dest = "/usr/lib/systemd/user/summon.service", mode = "644" },
+  { source = "LICENSE", dest = "/usr/share/licenses/summon/LICENSE", doc = true, mode = "644" },
+]
+
+[package.metadata.generate-rpm.requires]
+alsa-lib = "*"

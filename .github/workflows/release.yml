@@ -1,0 +1,41 @@
+name: Release
+
+# Push a tag that matches the version in Cargo.toml: git tag v0.1.0 && git push origin v0.1.0
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  rpm:
+    runs-on: ubuntu-latest
+    # Built on Fedora so the binary links against Fedora's glibc and ALSA (ADR 0019).
+    container: fedora:45
+    steps:
+      - name: Install build dependencies
+        run: dnf install -y git cmake clang-devel gcc-c++ alsa-lib-devel
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Check the tag matches Cargo.toml
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "Tag $GITHUB_REF_NAME does not match Cargo.toml version $version" >&2
+            exit 1
+          fi
+      - run: cargo test --locked
+      - run: cargo build --release --locked
+      - run: cargo install cargo-generate-rpm --locked
+      - name: Build the RPM
+        run: |
+          cargo generate-rpm
+          cd target/generate-rpm && sha256sum *.rpm > SHA256SUMS
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            target/generate-rpm/*.rpm
+            target/generate-rpm/SHA256SUMS
+          generate_release_notes: true
